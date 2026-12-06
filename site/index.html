@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="es-UY">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#fbf7ef">
+  <meta name="description" content="Gregorias. Bikinis y trajes de baño desde Maldonado, Uruguay. El arte de sentirte libre.">
+  <title>Gregorias · Bikinis</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:wght@400;500;600;700&family=Instrument+Serif:ital@0;1&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="/theme.css">
+  <script type="module" src="/shop.js"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Saltar al contenido</a>
+  <div class="notice" id="notice" hidden>Vista previa · Catálogo de muestra y pagos de prueba</div>
+  <header class="header">
+    <nav class="site-nav shell" aria-label="Navegación principal">
+      <div class="nav-links">
+        <a href="/#coleccion">Colección</a>
+        <button type="button" class="guide-link plain" data-action="guide">Guía de talles</button>
+      </div>
+      <a href="/" class="wordmark" aria-label="Gregorias, inicio">gregorias<span>.</span></a>
+      <div class="nav-actions">
+        <button type="button" class="bag-toggle plain" data-action="bag" aria-label="Abrir carrito">
+          <span class="bag-symbol" aria-hidden="true"></span> <span>Carrito</span> <span class="bag-count" id="bag-count">0</span>
+        </button>
+        <a href="/" class="back-link" hidden>Volver a la tienda</a>
+      </div>
+    </nav>
+  </header>
+  <main id="main" tabindex="-1"></main>
+  <footer class="footer">
+    <div class="shell footer-inner">
+      <div>
+        <a href="/" class="wordmark" aria-label="Gregorias, inicio">gregorias<span>.</span></a>
+        <p>Maldonado, Uruguay</p>
+      </div>
+      <nav aria-label="Ayuda">
+        <button type="button" class="plain" data-action="guide">Guía de talles</button>
+        <button type="button" class="plain" data-action="policy">Envíos y cambios</button>
+        <button type="button" class="plain" data-action="withdrawal">Botón de arrepentimiento</button>
+      </nav>
+      <nav aria-label="Gregorias">
+        <a href="https://www.instagram.com/thegregorias_/" rel="noopener noreferrer" target="_blank">Instagram</a>
+        <a href="/admin">Administrar tienda</a>
+      </nav>
+    </div>
+  </footer>
+  <dialog id="bag" class="drawer" aria-labelledby="drawer-title"></dialog>
+  <dialog id="info" class="info-dialog" aria-labelledby="info-title"></dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+  <noscript><p class="shell">Activá JavaScript para ver el catálogo y hacer un pedido.</p></noscript>
+</body>
+</html>

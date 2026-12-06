@@ -1,0 +1,11 @@
+{
+  "name": "gregorias",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node scripts/preview.mjs",
+    "build": "node scripts/build.mjs",
+    "test": "node --test scripts/shop.test.mjs"
+  }
+}

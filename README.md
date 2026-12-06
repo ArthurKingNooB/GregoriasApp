@@ -1,0 +1,39 @@
+# Gregorias
+
+Tienda y panel para vender bikinis de Gregorias. Se puede recorrer todo el pedido con el catálogo de muestra.
+
+## Usar la tienda
+
+- Entrá a la colección y tocá **Elegir talle** en la bikini que te guste.
+- En la ficha vas a ver fotos, precio, color, descripción y los talles disponibles. Si elegís un conjunto combinable, marcá un talle para el top y otro para la bombacha.
+- Tocá **Agregar al carrito**, elegí entrega y completá la compra de prueba. La confirmación aparece en la tienda y el pedido se registra en el panel.
+
+## Cargar una publicación
+
+Entrá en **Administrar tienda**, iniciá sesión y elegí **Nuevo producto**. Poné nombre, precio en pesos uruguayos, descripción, color, material, cuidados y una guía de medidas si corresponde. Subí las fotos, marcá la portada, seleccioná los talles que ofrecés y poné las unidades disponibles de cada uno. Podés guardar un borrador, revisar la vista previa o publicar. Editá una publicación para cambiar un precio, ajustar el stock o archivarla.
+
+En **Pedidos** podés abrir un pedido y cambiar el estado de entrega. En **Configuración** podés cargar contacto, condiciones de entrega y cambios, guía general y costos de envío.
+
+## Ejecutar en Windows
+
+Requiere Node.js 24 o posterior. Abrí `Iniciar-Gregorias.cmd` o ejecutá `node scripts/preview.mjs` desde esta carpeta. La tienda abre en `http://127.0.0.1:4173/` y el panel en `http://127.0.0.1:4173/admin`. El simulador de ingreso funciona en la máquina local. Los cambios, imágenes y pedidos locales se guardan en `.data/`.
+
+`node --test scripts/shop.test.mjs` comprueba la publicación, los precios, el acceso al panel y la reserva de stock. `node scripts/build.mjs` prepara el Worker de Sites con sus archivos y migraciones.
+
+## Cobros reales y lanzamiento
+
+El modo de prueba usa precios, stock y entregas de ejemplo. El sitio en línea usa sesión de ChatGPT para el panel, D1 para catálogo y pedidos y R2 para las fotos subidas. Los datos de la vista local y los del sitio en línea son independientes.
+
+Para habilitar la venta al público, cargá fotos y datos reales, confirmá las opciones de entrega y configurá el contacto y las condiciones de venta. El panel y las rutas de escritura requieren la cuenta indicada en `GREGORIAS_ADMIN_EMAIL`. El enlace de la tienda debe admitir visitantes y las notificaciones de Mercado Pago. [Defensa del Consumidor de Uruguay](https://www.gub.uy/ministerio-economia-finanzas/defensa-del-consumidor)
+
+Configurá `STORE_ORIGIN` con el origen HTTPS de la tienda y guardá `MERCADO_PAGO_ACCESS_TOKEN` y `MERCADO_PAGO_WEBHOOK_SECRET` como secretos de Sites. En Mercado Pago, configurá notificaciones de pago al endpoint `/api/payments/mercado-pago`. Usá `LIVE_CHECKOUT=1` en un entorno de pruebas de la cuenta para validar la ida al proveedor, el regreso y las notificaciones, antes de activar credenciales de producción. [Crear una preferencia de Checkout Pro](https://www.mercadopago.com.uy/developers/es/reference/online-payments/checkout-pro-preferences/create-preference/post) · [Configurar notificaciones](https://www.mercadopago.com.uy/developers/es/docs/checkout-pro-orders/resources/notifications/webhooks)
+
+## Imágenes ilustrativas
+
+Los JPG de muestra se generaron con la herramienta integrada ImageGen. Estos fueron los prompts.
+
+- `site/assets/campaign.jpg` — Use case: photorealistic-natural. Create the editorial campaign hero photograph for a boutique Uruguayan swimwear brand's online shop. It is an overhead fashion still life on a diagonally draped ivory linen towel on warm-toned travertine near the Atlantic coast. A single cream-yellow triangle bikini with small rich chocolate polka dots, chocolate piping and adjustable chocolate ties, styled as a two-piece set, is the central focus. A pair of dark tortoiseshell sunglasses and edge of a raffia bag frame the upper corners, subtle and secondary. Hard warm afternoon light, natural cast shadows, believable fine fabric and stitching, beautiful glossy editorial color, sophisticated art direction. Medium close wide landscape 3:2 image with both top and bottom near the center, leaving enough natural margins for a centered responsive crop. No text, no logo, no watermark, no border, no people. One refined magazine campaign shot.
+- `site/assets/mimosa.jpg` — Use case: product-mockup. One portrait 4:5 editorial ecommerce sample image for the Gregorias summer swimwear collection. Overhead flat lay of pale buttery yellow bikini top and bottom, small regular chocolate brown polka dots and chocolate brown piping and adjustable long ties, on loosely folded cream linen. Both garment pieces fully visible and centered, top arranged above the bottom, ties loosely curved with adequate crop margins. Luxury independent swimwear lookbook art direction, clean subtle shadows with warm natural daylight, distinct real textile fibers, realistic fit construction. No text, no labels, no branding, no watermark, no other products, no models.
+- `site/assets/safira.jpg` — Use case: product-mockup. One portrait 4:5 editorial ecommerce sample image for the Gregorias summer swimwear collection. Overhead flat lay of detailed bronze and chocolate leopard print sequin triangle bikini top and matching bottom with cocoa ties, on warm pale limestone. Subtle highlights on the sequins. Both garment pieces fully visible and centered, top arranged above the bottom, ties loosely curved with adequate crop margins. Luxury independent swimwear lookbook art direction, clean subtle shadows with warm natural daylight, distinct real textile fibers, realistic fit construction. No text, no labels, no branding, no watermark, no other products, no models.
+- `site/assets/verde.jpg` — Use case: product-mockup. One portrait 4:5 editorial ecommerce sample image for the Gregorias summer swimwear collection. Overhead flat lay of rich emerald green triangle bikini top and matching bottom with contrast pale lime piping and straps, on a neutral natural flax linen backdrop. Both garment pieces fully visible and centered, top arranged above the bottom, ties loosely curved with adequate crop margins. Luxury independent swimwear lookbook art direction, clean subtle shadows with warm natural daylight, distinct real textile fibers, realistic fit construction. No text, no labels, no branding, no watermark, no other products, no models.
+- `site/assets/rayas.jpg` — Use case: product-mockup. One portrait 4:5 editorial ecommerce sample image for the Gregorias summer swimwear collection. Overhead flat lay of bright red and dusty sky blue vertical striped triangle bikini top and bottom with red piping and ties, on a textured light cream woven towel. Both garment pieces fully visible and centered, top arranged above the bottom, ties loosely curved with adequate crop margins. Luxury independent swimwear lookbook art direction, clean subtle shadows with warm natural daylight, distinct real textile fibers, realistic fit construction. No text, no labels, no branding, no watermark, no other products, no models.
