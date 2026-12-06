@@ -5,6 +5,8 @@ import {test} from "node:test";
 import {createClient} from "@libsql/client";
 import {createHandler} from "../api/dispatch.js";
 import {storageFromClient} from "../server/turso.js";
+import {bannerSlides} from "../site/banner.js";
+import {whatsappOrder} from "../site/ordering.js";
 
 const site = "https://gregorias.example";
 
@@ -20,15 +22,36 @@ function json(data, options={}) {
   };
 }
 
-test("Vercel sirve el catálogo de muestra cuando faltan las credenciales de datos",async()=>{
+test("Vercel sirve el catálogo y permite armar un pedido por WhatsApp sin base de datos",async()=>{
   const handler = createHandler({});
   const response = await request(handler,"/api/shop");
   assert.equal(response.status,200);
   const catalog = await response.json();
   assert.equal(catalog.products[0].name,"Mimosa");
   assert.equal(catalog.checkoutEnabled,false);
+  assert.equal(catalog.whatsapp,"59892420997");
+  const p = catalog.products[0];
+  const line = {p,item:{quantity:2},description:"Top S · Bombacha M",available:true};
+  const link = new URL(whatsappOrder(catalog.whatsapp,[line],2*p.price));
+  assert.equal(link.origin,"https://wa.me");
+  assert.equal(link.pathname,"/59892420997");
+  const message = link.searchParams.get("text");
+  assert.match(message,/catálogo de muestra/);
+  assert.match(message,/2 × Mimosa \(Top S · Bombacha M\)/);
+  assert.match(message,/Subtotal.*3\.780 UYU/);
+  assert.equal(whatsappOrder(catalog.whatsapp,[{...line,available:false}],2*p.price),"");
   assert.equal((await request(handler,"/api/admin")).status,503);
   assert.equal((await request(handler,"/api/checkout",json({}))).status,503);
+});
+
+test("el banner toma las fotos de los modelos propios destacados y conserva la foto de campaña",()=>{
+  const picks=bannerSlides([
+    {name:"Mimosa",slug:"mimosa",featured:true,demo:true,images:[{url:"/assets/mimosa.jpg"}]},
+    {name:"Litoral",slug:"litoral",featured:false,demo:false,images:[{url:"/media/litoral"}]},
+    {name:"Arena",slug:"arena",featured:true,demo:false,images:[{url:"/media/arena"}]},
+  ]);
+  assert.deepEqual(picks.map((pick)=>pick.href),["#coleccion","/producto/arena"]);
+  assert.equal(picks[1].photo.url,"/media/arena");
 });
 
 test("la función de Vercel guarda una publicación con foto y procesa un pedido de prueba",async(t)=>{
@@ -58,12 +81,21 @@ test("la función de Vercel guarda una publicación con foto y procesa un pedido
   const {url} = await photo.json();
   assert.equal((await request(handler,url)).status,404);
 
+  const settings = await request(handler,"/api/admin/settings",json({
+    whatsapp:"+598 99 123 456",showSampleProducts:false,contact:"",
+  },{headers,method:"PUT"}));
+  assert.equal(settings.status,200);
   const published = await request(handler,"/api/admin/products",json({
     name:"Prueba Vercel",description:"Foto y stock en la base",price:175000,kind:"set",
-    status:"published",images:[{url,alt:"Bikini de prueba"}],variants:{"set:M":1},
+    status:"published",featured:true,images:[{url,alt:"Bikini de prueba"}],variants:{"set:M":1},
   },{headers}));
   assert.equal(published.status,201);
   const item = await published.json();
+
+  const shop = await (await request(handler,"/api/shop")).json();
+  assert.equal(shop.whatsapp,"59899123456");
+  assert.deepEqual(shop.products.map((product)=>product.name),["Prueba Vercel"]);
+  assert.equal(bannerSlides(shop.products)[1].href,"/producto/" + item.slug);
 
   const media = await request(handler,url);
   assert.equal(media.status,200);

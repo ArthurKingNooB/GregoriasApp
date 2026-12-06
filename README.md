@@ -5,20 +5,20 @@ Tienda y panel para vender bikinis de Gregorias. Se puede recorrer todo el pedid
 ## Usar la tienda
 
 - Entrá a la colección y tocá **Elegir talle** en la bikini que te guste.
-- En la ficha vas a ver fotos, precio, color, descripción y los talles disponibles. Si elegís un conjunto combinable, marcá un talle para el top y otro para la bombacha.
-- Tocá **Agregar al carrito**, elegí entrega y completá la compra de prueba. La confirmación aparece en la tienda y el pedido se registra en el panel.
+- En la ficha vas a ver fotos, precio, color, descripción y los talles disponibles. Tocá **Ampliar foto** para ver los detalles de la tela. Si elegís un conjunto combinable, marcá un talle para el top y otro para la bombacha.
+- Tocá **Agregar al carrito** y después **Pedir por WhatsApp**. Se abre el chat de Gregorias con los modelos, talles, cantidades y subtotal listos para enviar. La disponibilidad, el pago y la entrega se coordinan en el chat.
 
 ## Cargar una publicación
 
 Entrá en **Administrar tienda**, iniciá sesión y elegí **Nuevo producto**. Poné nombre, precio en pesos uruguayos, descripción, color, material, cuidados y una guía de medidas si corresponde. Subí las fotos, marcá la portada, seleccioná los talles que ofrecés y poné las unidades disponibles de cada uno. Podés guardar un borrador, revisar la vista previa o publicar. Editá una publicación para cambiar un precio, ajustar el stock o archivarla.
 
-En **Pedidos** podés abrir un pedido y cambiar el estado de entrega. En **Configuración** podés cargar contacto, condiciones de entrega y cambios, guía general y costos de envío.
+Usá **Destacar en el banner y la colección** para incluir la portada de una publicación en el carrusel de la portada. En **Configuración** podés actualizar el WhatsApp, ocultar el catálogo de muestra y cargar las condiciones de entrega, cambios y la guía general de talles. La pestaña **Pedidos** reúne los pedidos hechos con el pago en línea.
 
 ## Desplegar en Vercel
 
 Importá este repositorio con el preset **Other**. El archivo `vercel.json` configura `site` como carpeta pública y envía las rutas de catálogo, pedidos y administración a la función correspondiente.
 
-Para activar guardado de productos, fotos y pedidos, conectá una base de Turso Cloud al proyecto en Vercel. La integración agrega `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN`. Las tablas se crean en la primera conexión. [Turso Cloud en Vercel](https://vercel.com/marketplace/tursocloud)
+Para guardar productos, fotos y stock desde el panel, conectá una base de Turso Cloud al proyecto en Vercel. La integración agrega `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN`. Las tablas se crean en la primera conexión. [Turso Cloud en Vercel](https://vercel.com/marketplace/tursocloud/database)
 
 Agregá `GREGORIAS_ADMIN_KEY` en **Settings → Environment Variables** con una clave aleatoria de 32 bytes en base64url. En PowerShell podés generar una y copiarla al portapapeles con este comando. Guardala en tu gestor de contraseñas y usala también para ingresar en `/admin`.
 
@@ -26,13 +26,13 @@ Agregá `GREGORIAS_ADMIN_KEY` en **Settings → Environment Variables** con una 
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))" | Set-Clipboard
 ```
 
-Volvé a desplegar después de configurar las variables. Mientras se conecta la base, la página abre con el catálogo y el carrito de muestra. Para que las compras sean reales, configurá la cuenta de Mercado Pago y la entrega de la tienda.
+Volvé a desplegar después de configurar las variables. Mientras se conecta la base, la página abre con el catálogo de muestra y el carrito por WhatsApp. El número inicial es +598 92 420 997. Podés cambiarlo en **Administrar tienda → Configuración** o con `GREGORIAS_WHATSAPP` en Vercel antes de habilitar el panel. Si querés ofrecer pago en línea, también podés conectar Mercado Pago y configurar las entregas.
 
 ## Ejecutar en Windows
 
 Requiere Node.js 24 o posterior. Abrí `Iniciar-Gregorias.cmd` o ejecutá `node scripts/preview.mjs` desde esta carpeta. La tienda abre en `http://127.0.0.1:4173/` y el panel en `http://127.0.0.1:4173/admin`. El simulador de ingreso funciona en la máquina local. Los cambios, imágenes y pedidos locales se guardan en `.data/`.
 
-`node --test scripts/shop.test.mjs` comprueba la publicación, los precios, el acceso al panel y la reserva de stock. `node scripts/build.mjs` prepara el Worker de Sites con sus archivos y migraciones.
+`npm test` comprueba la publicación, los precios, el acceso al panel, el pedido por WhatsApp y la reserva de stock. `npm run build` prepara los archivos y las migraciones para el despliegue.
 
 ## Cobros reales y lanzamiento
 

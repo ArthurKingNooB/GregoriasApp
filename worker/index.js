@@ -4,12 +4,13 @@ const IMAGE = /^\/(?:assets\/[a-z0-9-]+\.jpg|media\/[a-f0-9-]{36})$/;
 const UUID = /^[a-f0-9-]{36}$/;
 const RECEIPT = /^[a-f0-9]{32}$/;
 const MAX_PRICE = 999999900;
+const DEFAULT_WHATSAPP = "59892420997";
 const DEMO_METHODS = [
   { id:"pickup", name:"Retiro de prueba", info:"Maldonado · a coordinar", price:0, address:false },
   { id:"shipping", name:"Envío de prueba", info:"Entrega simulada", price:24000, address:true },
 ];
 const EMPTY_SETTINGS = {
-  contact:"", policy:"", sizeGuide:"",
+  contact:"", whatsapp:"", policy:"", sizeGuide:"", showSampleProducts:true,
   pickup:{ enabled:false, info:"" },
   shipping:{ enabled:false, info:"", price:0 },
 };
@@ -34,11 +35,24 @@ function demoProducts() {
   });
 }
 
-export function sampleCatalog() {
+function whatsappNumber(value) {
+  if (typeof value !== "string" || !/^[+\d().\s-]+$/.test(value)) return "";
+  const digits = value.replace(/\D/g,"").replace(/^00/,"");
+  return /^[1-9]\d{7,14}$/.test(digits) ? digits : "";
+}
+
+function storeWhatsApp(value, fallback) {
+  return whatsappNumber(value) || whatsappNumber(fallback) || DEFAULT_WHATSAPP;
+}
+
+export function sampleCatalog(hostedWhatsApp) {
   const products = demoProducts().map(({details,variants,...product})=>({
     ...product,...details,variants:Object.fromEntries(Object.entries(variants).map(([key,stock])=>[key,stock>0])),
   }));
-  return {products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:""};
+  return {
+    products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:"",
+    whatsapp:storeWhatsApp("",hostedWhatsApp),
+  };
 }
 
 class ShopError extends Error {
@@ -130,16 +144,16 @@ function methodsFor(conf, real) {
   ].filter(Boolean);
 }
 
-async function catalog(db, {admin = false, real = false, slug = ""} = {}) {
+async function catalog(db, {admin = false, hideSamples = false, slug = ""} = {}) {
   const [products, variants] = await db.batch([
     db.prepare(
       "SELECT * FROM products WHERE (? = 1 OR (status = 'published' AND (? = 0 OR demo = 0))) " +
       "AND (? = '' OR slug = ?) ORDER BY featured DESC, created_at DESC"
-    ).bind(Number(admin), Number(real), slug, slug),
+    ).bind(Number(admin), Number(hideSamples), slug, slug),
     db.prepare(
       "SELECT i.* FROM inventory i JOIN products p ON p.id = i.product_id " +
       "WHERE i.enabled = 1 AND (? = 1 OR (p.status = 'published' AND (? = 0 OR p.demo = 0))) AND (? = '' OR p.slug = ?)"
-    ).bind(Number(admin), Number(real), slug, slug),
+    ).bind(Number(admin), Number(hideSamples), slug, slug),
   ]);
   const variantsByProduct = new Map();
   for (const row of variants.results) {
@@ -268,7 +282,9 @@ async function media(req, env, key) {
   if (!await isAdmin(req,env)) {
     const published = await env.DB.prepare(
       "SELECT 1 FROM products p JOIN json_each(p.details,'$.images') AS i " +
-      "WHERE p.status='published' AND (p.demo=0 OR ?=0) AND json_extract(i.value,'$.url')=? LIMIT 1"
+      "WHERE p.status='published' AND (p.demo=0 OR (?=0 AND COALESCE(" +
+      "(SELECT json_extract(config,'$.showSampleProducts') FROM store_settings WHERE id=1),1)=1)) " +
+      "AND json_extract(i.value,'$.url')=? LIMIT 1"
     ).bind(Number(live(env)),"/media/" + key).first();
     if (!published) return new Response(null,{status:404});
   }
@@ -310,7 +326,7 @@ async function checkout(req, env, conf) {
   const customer = customerFor(input.customer,delivery,real);
   const selections = list(input.items,20,"tu carrito");
   if (!selections.length) throw new ShopError("Tu carrito está vacío.");
-  const products = new Map((await catalog(db,{real})).map((p) => [p.id,p]));
+  const products = new Map((await catalog(db,{hideSamples:real || conf.showSampleProducts===false})).map((p) => [p.id,p]));
   const reserved = new Map();
   const items = [];
   let subtotal = 0;
@@ -470,8 +486,15 @@ async function adminOrder(req,env,id) {
 
 async function adminSettings(req, db) {
   const data = await body(req);
+  const current = await settings(db);
+  const whatsapp = string(data.whatsapp ?? current.whatsapp,32,"el WhatsApp");
+  if (whatsapp && !whatsappNumber(whatsapp)) {
+    throw new ShopError("Ingresá el WhatsApp completo con código de país, por ejemplo +598 seguido del número sin el cero inicial.");
+  }
   const config = {
     contact:string(data.contact,160,"el contacto"),
+    whatsapp:whatsappNumber(whatsapp),
+    showSampleProducts:data.showSampleProducts === undefined ? current.showSampleProducts !== false : data.showSampleProducts === true,
     policy:string(data.policy,3000,"las condiciones de la tienda"),
     sizeGuide:string(data.sizeGuide,1800,"la guía general de talles"),
     pickup:{enabled:data.pickup?.enabled === true,info:string(data.pickup?.info,220,"las condiciones de retiro",data.pickup?.enabled === true)},
@@ -494,6 +517,9 @@ async function api(req,env,url) {
   }
   if (method==="POST" && env.AUTH && path==="/api/session/login") return env.AUTH.respond("login",await body(req));
   if (method==="POST" && env.AUTH && path==="/api/session/logout") return env.AUTH.respond("logout");
+  if (path.startsWith("/api/admin") && env.AUTH?.configured===false) {
+    return json({error:"Configurá GREGORIAS_ADMIN_KEY en las variables de Vercel y volvé a desplegar.",setup:"key"},503);
+  }
   if (path.startsWith("/api/admin") && !await isAdmin(req,env)) {
     return json({error:"Ingresá al panel de administración.",auth:env.AUTH ? "key" : "account"},401);
   }
@@ -503,8 +529,9 @@ async function api(req,env,url) {
     await expireDemos(db);
     const conf = await settings(db);
     return json({
-      products:await catalog(db,{real}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
+      products:await catalog(db,{hideSamples:real || conf.showSampleProducts===false}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
       delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy,
+      whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),
     });
   }
   if (path === "/api/checkout" && method === "POST") {
@@ -520,7 +547,11 @@ async function api(req,env,url) {
     await expireDemos(db);
     const history = await db.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 100").all();
     const orders = history.results.map((o)=>({...o,number:o.receipt.slice(0,8).toUpperCase(),receipt:undefined,customer:JSON.parse(o.customer),delivery:JSON.parse(o.delivery),items:JSON.parse(o.items)}));
-    return json({products:await catalog(db,{admin:true}),orders,settings:await settings(db),demo:!real,auth:env.AUTH ? "key" : "account"});
+    const conf = await settings(db);
+    return json({
+      products:await catalog(db,{admin:true}),orders,settings:conf,demo:!real,auth:env.AUTH ? "key" : "account",
+      whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),
+    });
   }
   if (path === "/api/admin/media" && method === "POST") return upload(req,env);
   if (path === "/api/admin/products" && method === "POST") return json(await saveProduct(db,await body(req),null),201);

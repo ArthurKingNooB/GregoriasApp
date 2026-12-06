@@ -25,14 +25,15 @@ export function createHandler(config, connect = openStorage) {
       if (!req) return response({error:"No encontramos esta página."},404);
       const path = new URL(req.url).pathname;
       if (!config.TURSO_DATABASE_URL || !config.TURSO_AUTH_TOKEN) {
-        if (req.method==="GET" && path==="/api/shop") return response(sampleCatalog());
-        return response({error:"La tienda todavía está configurando su base de datos."},503);
+        if (req.method==="GET" && path==="/api/shop") return response(sampleCatalog(config.GREGORIAS_WHATSAPP));
+        return response({error:"Conectá Turso en Vercel para guardar publicaciones, fotos y stock.",setup:"storage"},503);
       }
       try {
         storage ||= connect(config).catch((error)=>{storage=undefined;throw error;});
         const persistence = await storage;
         return await worker.fetch(req,{
           ...persistence,AUTH,
+          GREGORIAS_WHATSAPP:config.GREGORIAS_WHATSAPP,
           LIVE_CHECKOUT:config.LIVE_CHECKOUT,
           STORE_ORIGIN:config.STORE_ORIGIN,
           MERCADO_PAGO_ACCESS_TOKEN:config.MERCADO_PAGO_ACCESS_TOKEN,

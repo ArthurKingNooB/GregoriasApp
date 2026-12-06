@@ -28,6 +28,7 @@ export async function api(path,options={}) {
     const error = new Error(data.error || "No se pudo completar el cambio.");
     error.status = response.status;
     error.auth = data.auth;
+    error.setup = data.setup;
     throw error;
   }
   return data;

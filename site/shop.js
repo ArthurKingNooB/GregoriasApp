@@ -1,4 +1,7 @@
 import {api,write,e,price,image,sizes,labelPayment,labelDelivery} from "/shared.js";
+import {bannerMarkup,mountBanner} from "/banner.js";
+import {openPhotoZoom} from "/photo-zoom.js";
+import {whatsappLink,whatsappOrder} from "/ordering.js";
 
 const root = document.querySelector("main");
 const bag = document.getElementById("bag");
@@ -8,6 +11,8 @@ let shop;
 let cart = restoreCart();
 let section = location.pathname.replace(/\/$/,"") || "/";
 let filter = "";
+let search = "";
+let stopBanner = ()=>{};
 let current;
 let selected = {};
 let mediaIndex = 0;
@@ -51,19 +56,26 @@ function shopError(error) {
 async function load() {
   shop = await api("/api/shop");
   const notice = document.getElementById("notice");
-  notice.hidden = !shop.demo;
-  if (shop.checkoutEnabled===false) notice.textContent = "Vista previa · Catálogo de muestra";
-  if (section === "/") showGrid();
+  notice.hidden = !shop.products.length || shop.products.some((p)=>!p.demo);
+  notice.textContent = "Catálogo de muestra";
+  if (section === "/") {
+    stopBanner();
+    stopBanner=mountBanner(root.querySelector("[data-banner]"),shop.products);
+    showGrid();
+  }
 }
 
 function home() {
   document.title = "Gregorias · Bikinis";
+  stopBanner();
   root.innerHTML = '<section class="hero shell" aria-labelledby="hero-title">' +
     '<div class="hero-copy"><p class="eyebrow">Colección de verano</p><h1 id="hero-title">El arte de<br><em>sentirte libre.</em></h1>' +
-    '<a class="btn" href="#coleccion">Ver bikinis</a></div>' +
-    '<figure class="hero-image"><img alt="Bikini a lunares sobre lino, con lentes de sol" src="/assets/campaign.jpg" fetchpriority="high" width="1536" height="1024"></figure></section>' +
+    '<a class="btn" href="#coleccion">Ver bikinis</a><p class="hero-order-note">Armá tu carrito y coordiná el pedido por WhatsApp.</p></div>' +
+    bannerMarkup() + '</section>' +
     '<section class="shell collection" id="coleccion" aria-labelledby="collection-title"><div class="collection-head">' +
-    '<h2 id="collection-title">La colección</h2><div class="collection-actions"><label for="filter-size">Talle</label>' +
+    '<h2 id="collection-title">La colección</h2><div class="collection-actions"><label class="sr-only" for="filter-search">Buscar bikinis</label>' +
+    '<input id="filter-search" type="search" value="' + e(search) + '" placeholder="Buscar modelo o color" maxlength="80">' +
+    '<label for="filter-size">Talle</label>' +
     '<select id="filter-size"><option value="">Todos</option>' +
     sizes.map((size)=>'<option value="' + size + '"' + (size===filter?" selected":"") + '>' + size + '</option>').join("") +
     '</select></div></div><div id="grid">' + statusMarkup("Cargando bikinis…") + '</div></section>';
@@ -76,25 +88,37 @@ function isAvailable(product) {
     : sizes.some((size)=>product.variants["set:"+size]);
 }
 
+function searchText(text) {
+  return text.normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase();
+}
+
+function productCard(product,withSampleLabel) {
+  const available=isAvailable(product);
+  const name=e(product.name);
+  return '<article class="product-card"><a href="/producto/' + e(product.slug) +
+    '" class="product-link" aria-label="' + (available ? 'Elegir talle de ' : 'Ver ficha de ') + name + '">' +
+    '<div class="product-photo">' + image(product.images[0],product.name) +
+    (!available ? '<span class="stock-label">Agotado</span>' : withSampleLabel && product.demo ? '<span class="stock-label">De muestra</span>' : "") +
+    '</div><div class="card-line"><h3>' + name + '</h3><span>' + e(price(product.price)) + '</span></div>' +
+    (product.color ? '<p>' + e(product.color) + '</p>' : "") +
+    '<span class="card-cta">' + (available ? 'Elegir talle' : 'Ver ficha') + '</span></a></article>';
+}
+
 function showGrid() {
   const grid = document.getElementById("grid");
   if (!grid || !shop) return;
-  const products = shop.products.filter((p)=>!filter ||
-    (p.kind==="mix" ? p.variants["top:"+filter] && p.variants["bottom:"+filter] : p.variants["set:"+filter]));
+  const query=searchText(search.trim());
+  const products = shop.products.filter((p)=>
+    (!query || searchText([p.name,p.color].join(" ")).includes(query)) && (!filter ||
+    (p.kind==="mix" ? isAvailable(p) && (p.variants["top:"+filter] || p.variants["bottom:"+filter]) : p.variants["set:"+filter])));
   if (!products.length) {
-    grid.innerHTML = statusMarkup(filter ? "No hay bikinis disponibles en ese talle." : "La colección se está preparando.");
+    const active=Boolean(filter || query);
+    grid.innerHTML = statusMarkup(active ? "No encontramos modelos con esos filtros." : "La colección se está preparando.") +
+      (active ? '<button type="button" class="text-button" data-action="clear-filters">Limpiar filtros</button>' : "");
     return;
   }
-  grid.innerHTML = '<div class="product-grid">' + products.map((p)=>{
-    const name=e(p.name), href="/producto/" + e(p.slug);
-    return '<article class="product-card"><a href="' + href + '" class="product-link" aria-label="' +
-      (isAvailable(p) ? 'Elegir talle de ' : 'Ver ficha de ') + name + '">' +
-      '<div class="product-photo">' + image(p.images[0],p.name) +
-      (!isAvailable(p)?'<span class="stock-label">Agotado</span>':"") + '</div><div class="card-line">' +
-      '<h3>' + name + '</h3><span>' + e(price(p.price)) + '</span></div>' +
-      (p.color ? '<p>' + e(p.color) + '</p>' : "") +
-      '<span class="card-cta">' + (isAvailable(p) ? 'Elegir talle' : 'Ver ficha') + '</span></a></article>';
-  }).join("") + '</div>';
+  const mixed=shop.products.some((p)=>!p.demo);
+  grid.innerHTML = '<div class="product-grid">' + products.map((p)=>productCard(p,mixed)).join("") + '</div>';
 }
 
 function detail(slug) {
@@ -106,6 +130,8 @@ function detail(slug) {
   const p=current;
   document.title = p.name + " · Gregorias";
   const photo = p.images[mediaIndex] || p.images[0];
+  const zoom = photo ? '<button type="button" class="detail-zoom" data-action="zoom" aria-label="Ampliar foto de ' + e(p.name) + '">' +
+    image(photo,p.name) + '<span aria-hidden="true">Ampliar foto</span></button>' : image(photo,p.name);
   const thumbs = p.images.length > 1 ? '<div class="thumbs" aria-label="Fotos de ' + e(p.name) + '">' + p.images.map((pic,i)=>
     '<button type="button" data-action="photo" data-index="' + i + '" aria-pressed="' + (i===mediaIndex) +
     '" aria-label="Ver foto ' + (i+1) + '">' + image(pic,p.name) + '</button>').join("") + '</div>' : "";
@@ -117,9 +143,10 @@ function detail(slug) {
       '>' + size + '</button>').join("") + '</div></fieldset>';
   }).join("");
   const facts = [["Color",p.color],["Material",p.fabric],["Cuidados",p.care]].filter(([,value])=>value);
+  const related=shop.products.filter((model)=>model.id!==p.id && isAvailable(model)).slice(0,3);
   root.innerHTML = '<div class="shell detail-wrap"><nav class="breadcrumb" aria-label="Ruta"><a href="/#coleccion">Colección</a><span aria-hidden="true">/</span><span>' +
     e(p.name) + '</span></nav><div class="detail"><div class="gallery"><div class="detail-photo">' +
-    image(photo,p.name) + '</div>' + thumbs +
+    zoom + '</div>' + thumbs +
     (isAvailable(p) ? '<a class="mobile-size-link btn secondary" href="#talles">Elegir talle de ' + e(p.name) + '</a>' : '') +
     '</div><section class="detail-copy"><h1>' + e(p.name) + '</h1><p class="detail-price">' +
     e(price(p.price)) + ' <span>UYU</span></p>' +
@@ -129,7 +156,9 @@ function detail(slug) {
     '<button type="button" class="btn add-btn" data-action="add"' + (!isAvailable(p)?" disabled":"") + '>' +
     (isAvailable(p)?"Agregar al carrito":"Agotado") + '</button><p id="size-error" class="form-error" role="alert"></p>' +
     (facts.length ? '<dl class="facts">' + facts.map(([term,definition])=>'<div><dt>' + term + '</dt><dd>' + e(definition) + '</dd></div>').join("") + '</dl>' : "") +
-    '<button type="button" class="text-button" data-action="policy">Envíos y cambios</button></section></div></div>';
+    '<button type="button" class="text-button" data-action="policy">Envíos y cambios</button></section></div>' +
+    (related.length ? '<section class="related" aria-labelledby="related-title"><h2 id="related-title">Más de la colección</h2><div class="product-grid">' +
+    related.map((model)=>productCard(model,!p.demo)).join("") + '</div></section>' : "") + '</div>';
 }
 
 function setSize(button) {
@@ -187,7 +216,14 @@ function showBag(message="") {
   const rows=cartLines();
   const subtotal=rows.reduce((sum,r)=>sum+(r.p?.price||0)*r.item.quantity,0);
   const unavailable=rows.some((r)=>!r.available);
-  const canCheckout = shop?.checkoutEnabled!==false;
+  const canCheckout = Boolean(shop && shop.checkoutEnabled!==false);
+  const whatsapp = whatsappOrder(shop?.whatsapp,rows,subtotal);
+  const checkoutLink = whatsapp ? '<a class="btn whatsapp-order" href="' + e(whatsapp) +
+    '" target="_blank" rel="noopener noreferrer">Pedir por WhatsApp</a><p class="small muted">Vas a ver el mensaje listo para enviar. Gregorias confirma el pago y la entrega.</p>' :
+    (unavailable ? '<p class="small muted">Quitá los talles agotados para continuar.</p>' : "");
+  const onlinePayment = canCheckout && (!whatsapp || !shop.demo)
+    ? '<button type="button" data-action="checkout" class="btn secondary"' + (unavailable?" disabled":"") + '>' +
+      (shop.demo ? 'Probar pedido' : 'Pagar online') + '</button>' : "";
   const next = drawerStep==="checkout" && canCheckout && rows.length && !unavailable;
   bag.innerHTML = '<div class="drawer-head"><h2 id="drawer-title">' + (next ? "Tu pedido" : "Tu carrito") + '</h2>' +
     '<button type="button" class="close-button" data-action="close" aria-label="Cerrar carrito">×</button></div>' +
@@ -195,9 +231,8 @@ function showBag(message="") {
       (message ? '<p class="form-error" role="alert">' + e(message) + '</p>' : "") +
       (rows.length ? orderItems(rows) : '<p class="muted">Tu carrito está vacío.</p><a class="btn" href="/#coleccion">Ver bikinis</a>') +
       '</div>' + (rows.length ? '<div class="drawer-foot"><div class="total"><span>Subtotal</span><strong>' + e(price(subtotal)) +
-      '</strong></div><p class="small muted">Precios en UYU. La entrega se calcula al continuar.</p>' +
-      (canCheckout ? '<button type="button" data-action="checkout" class="btn"' + (unavailable?" disabled":"") + '>Continuar al pedido</button>' :
-        '<p class="small muted">Los pedidos se habilitan al terminar de configurar la tienda.</p>') + '</div>' : ""));
+      '</strong></div><p class="small muted">Precios en pesos uruguayos.</p>' +
+      checkoutLink + onlinePayment + '</div>' : ""));
   if (!bag.open) bag.showModal();
 }
 
@@ -310,14 +345,17 @@ async function receipt(token) {
 
 function information(kind) {
   const data=shop||{};
+  const whatsapp = whatsappLink(data.whatsapp);
   const content={
     guide:["Guía de talles",current?.sizeGuide || data.sizeGuide || "Consultá a Gregorias con tus medidas de busto y cadera para elegir el talle."],
-    policy:["Envíos y cambios",data.policy || "Las condiciones definitivas de entrega y cambio se publicarán antes de habilitar las ventas."],
+    policy:["Envíos y cambios",data.policy || "Consultá por WhatsApp las zonas de entrega, los plazos y las condiciones de cambio de tu bikini."],
     withdrawal:["Botón de arrepentimiento","Si necesitás dejar sin efecto una compra a distancia, comunicate con Gregorias indicando el número de pedido y el correo de la compra."],
   }[kind];
   info.innerHTML='<div class="drawer-head"><h2 id="info-title">' + e(content[0]) + '</h2><button type="button" class="close-button" data-action="close" aria-label="Cerrar">×</button></div>' +
     '<div class="info-body"><p class="preserve-lines">' + e(content[1]) + '</p>' +
-    (data.contact ? '<p>Contacto: ' + e(data.contact) + '</p>' : '<a href="https://www.instagram.com/thegregorias_/" target="_blank" rel="noopener noreferrer" class="text-button">Gregorias en Instagram</a>') +
+    (data.contact ? '<p>Contacto ' + e(data.contact) + '</p>' : "") +
+    '<a href="' + e(whatsapp || "https://www.instagram.com/thegregorias_/") + '" target="_blank" rel="noopener noreferrer" class="text-button">' +
+    (whatsapp ? "Consultar por WhatsApp" : "Gregorias en Instagram") + '</a>' +
     '</div>';
   info.showModal();
 }
@@ -361,6 +399,15 @@ document.addEventListener("click",(event)=>{
   if (["guide","policy","withdrawal"].includes(action)) information(action);
   if (action==="retry") void navigate().catch(shopError);
   if (action==="size") setSize(button);
+  if (action==="zoom" && current) openPhotoZoom(current.images[mediaIndex] || current.images[0],current.name,button);
+  if (action==="clear-filters") {
+    search="";
+    filter="";
+    document.getElementById("filter-search").value="";
+    document.getElementById("filter-size").value="";
+    showGrid();
+    document.getElementById("filter-search").focus({preventScroll:true});
+  }
   if (action==="photo" && current) {
     mediaIndex=Number(button.dataset.index);
     detail(current.slug);
@@ -392,6 +439,9 @@ document.addEventListener("change",(event)=>{
   if (event.target.id==="filter-size") {filter=event.target.value;showGrid();}
   if (event.target.name==="delivery" && event.target.closest("#checkout-form")) updateDelivery(event.target.form);
   if (event.target.name==="outcome") checkoutId=undefined;
+});
+document.addEventListener("input",(event)=>{
+  if (event.target.id==="filter-search") {search=event.target.value;showGrid();}
 });
 document.addEventListener("submit",(event)=>{
   if (event.target.id!=="checkout-form") return;

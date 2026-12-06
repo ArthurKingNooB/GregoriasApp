@@ -18,7 +18,7 @@ function tag(label,tone="") {
   return '<span class="tag ' + e(tone) + '">' + e(label) + '</span>';
 }
 
-function productRows(products) {
+function productRows(products,filtered=false) {
   return products.length ? '<div class="admin-list">' + products.map((p)=>{
     const entries = Object.entries(p.variants);
     const stockText=entries.map(([variant,stock])=>{
@@ -28,10 +28,13 @@ function productRows(products) {
     return '<article class="admin-product">' + image(p.images[0],p.name) + '<div class="admin-product-text"><h2>' + e(p.name) +
       '</h2><p>' + e(price(p.price)) + ' UYU · ' + e(productName[p.kind]) + '</p><p class="small muted">' +
       e(stockText || "Sin talles") + '</p><div class="tags">' + tag(productStatus[p.status],p.status==="published"?"active":"") +
-      (p.demo ? tag("De muestra") : "") + '</div></div><div class="admin-product-actions">' +
+      (p.demo ? tag("De muestra") : "") + (p.featured && p.status==="published" ? tag("Banner") : "") +
+      '</div></div><div class="admin-product-actions">' +
       '<button type="button" class="btn secondary" data-admin="edit" data-id="' + e(p.id) + '">Editar</button>' +
       (p.status==="published"?'<a href="/producto/' + e(p.slug) + '" class="text-button" target="_blank" rel="noopener">Ver ficha</a>':"") + '</div></article>';
-  }).join("") + '</div>' : '<div class="empty-state"><p>Todavía no cargaste productos.</p><button type="button" class="btn" data-admin="new">Crear producto</button></div>';
+  }).join("") + '</div>' : '<div class="empty-state"><p>' +
+    (filtered ? "No hay publicaciones con ese estado." : "Todavía no cargaste productos.") +
+    '</p><button type="button" class="btn" data-admin="new">Crear producto</button></div>';
 }
 
 function stockEditor(kind,variants) {
@@ -80,7 +83,7 @@ function editMarkup(editor) {
     '<span>Subir fotos</span><small>Hasta 8 imágenes JPG, PNG o WebP</small><input id="photo-upload" aria-label="Subir fotos" type="file" multiple accept="image/*"></label>' +
     '<p id="upload-status" class="small" role="status"></p><div id="photo-editor">' + photoEditor(editor.photos) + '</div></section>' +
     '<section class="admin-panel"><h2>Visibilidad</h2><label class="check"><input type="checkbox" name="featured"' +
-    (p.featured?" checked":"") + '> Destacar en la colección</label>' +
+    (p.featured?" checked":"") + '> Destacar en el banner y la colección</label>' +
     (p.demo ? '<label class="check"><input type="checkbox" name="demo" checked> Mantener como producto de muestra</label><p class="small muted">Para usarlo en ventas reales, cargá tus propias fotos y desmarcá esta opción.</p>' : "") +
     '</section></aside></div><div class="editor-bar"><p id="edit-error" class="form-error" role="alert"></p><div class="editor-actions">' +
     '<button type="button" class="btn secondary" data-admin="preview">Vista previa</button>' +
@@ -91,7 +94,7 @@ function editMarkup(editor) {
 }
 
 function orderRows(orders) {
-  if (!orders.length) return '<div class="empty-state"><p>Los pedidos aparecerán acá después de pasar por el carrito.</p><a class="btn secondary" href="/">Abrir la tienda</a></div>';
+  if (!orders.length) return '<div class="empty-state"><p>Los pedidos por WhatsApp se coordinan en el chat. Las compras con pago online aparecen acá.</p><a class="btn secondary" href="/">Abrir la tienda</a></div>';
   return '<div class="orders">' + orders.map((order)=>{
     const time=new Intl.DateTimeFormat("es-UY",{timeZone:"America/Montevideo",dateStyle:"short",timeStyle:"short"}).format(order.created_at);
     return '<details class="order"><summary><span><strong>' + e(order.customer.name) + '</strong><small>' +
@@ -111,8 +114,11 @@ function orderRows(orders) {
   }).join("") + '</div>';
 }
 
-function settingsMarkup(data) {
-  return '<form id="settings-form" class="form-stack settings-form"><section class="admin-panel"><h2>Entrega de pedidos</h2>' +
+function settingsMarkup(data,activeWhatsApp) {
+  return '<form id="settings-form" class="form-stack settings-form"><section class="admin-panel"><h2>Pedidos por WhatsApp</h2>' +
+    input("whatsapp","Número con código de país",data.whatsapp,'type="tel" autocomplete="off" maxlength="32" placeholder="' + e(activeWhatsApp ? "+" + activeWhatsApp : "+598") + '"') +
+    '<p class="small muted">Número activo ' + e("+" + activeWhatsApp) + '. Si dejás el campo vacío se usa el número predeterminado.</p></section>' +
+    '<section class="admin-panel"><h2>Entrega de pedidos</h2>' +
     '<label class="check"><input type="checkbox" name="pickup"' + (data.pickup.enabled?" checked":"") + '> Ofrecer retiro en Maldonado</label>' +
     input("pickupInfo","Detalles del retiro",data.pickup.info,'maxlength="220" placeholder="Zona, horarios y cómo coordinar"') +
     '<label class="check"><input type="checkbox" name="shipping"' + (data.shipping.enabled?" checked":"") + '> Ofrecer envío</label>' +
@@ -122,6 +128,8 @@ function settingsMarkup(data) {
     input("contact","Correo o teléfono de contacto",data.contact,'maxlength="160"') +
     textarea("policy","Condiciones de entrega, cambios, devoluciones y privacidad",data.policy,'rows="5" maxlength="3000"') +
     textarea("sizeGuide","Guía general de talles",data.sizeGuide,'rows="4" maxlength="1800"') +
+    '<label class="check"><input type="checkbox" name="showSampleProducts"' + (data.showSampleProducts!==false ? " checked" : "") +
+    '> Mostrar productos de muestra en la tienda</label>' +
     '</section><p id="settings-error" class="form-error" role="alert"></p><button class="btn" type="submit">Guardar configuración</button></form>';
 }
 
@@ -143,6 +151,7 @@ async function uploadable(file) {
 export async function mountAdmin(root,notify) {
   let data;
   let tab="products";
+  let productFilter="";
   let editor;
   let uploading=false;
   let saving=false;
@@ -153,8 +162,15 @@ export async function mountAdmin(root,notify) {
 
   try {await refresh();} catch (error) {
     if (error.status===503) {
+      const setup = {
+        storage:['Conectar Turso en Vercel','https://vercel.com/marketplace/tursocloud/database'],
+        key:['Abrir configuración de Vercel','https://vercel.com/dashboard'],
+      }[error.setup];
       root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1><p>' +
-        e(error.message) + '</p><a class="btn" href="/">Volver a la tienda</a></div>';
+        e(error.message) + '</p>' + (setup ?
+          '<a class="btn" href="' + setup[1] + '" target="_blank" rel="noopener noreferrer">' + setup[0] + '</a>' +
+          '<button class="text-button setup-retry" type="button" data-action="retry">Volver a verificar</button>' :
+          '<a class="btn" href="/">Volver a la tienda</a>') + '</div>';
       return;
     }
     if (error.status!==401) throw error;
@@ -182,6 +198,10 @@ export async function mountAdmin(root,notify) {
     return;
   }
 
+  function listedProducts() {
+    return data.products.filter((p)=>!productFilter || p.status===productFilter);
+  }
+
   function render(scroll=false) {
     if (editor) root.innerHTML='<div class="shell admin-shell">' + editMarkup(editor) + '</div>';
     else {
@@ -193,8 +213,11 @@ export async function mountAdmin(root,notify) {
         ).join("") + (data.auth==="key" ?
           '<button type="button" class="plain admin-logout" data-admin="logout">Cerrar sesión</button>' :
           '<a href="/signout-with-chatgpt?return_to=%2F" target="_top">Cerrar sesión</a>') + '</nav>' +
-        (data.demo ? '<p class="admin-note">Modo de prueba. Las publicaciones que crees se guardan y los pedidos se simulan sin cobro.</p>' : "") +
-        ({products:()=>productRows(data.products),orders:()=>orderRows(data.orders),settings:()=>settingsMarkup(data.settings)}[tab]()) + '</div>';
+        ({products:()=>'<p class="admin-note">Cargá fotos, precio y stock. Las publicaciones aparecen en la tienda al publicarlas.</p>' +
+          '<label class="field admin-filter">Estado<select id="product-status"><option value="">Todas las publicaciones</option>' +
+          Object.entries(productStatus).map(([value,label])=>'<option value="' + value + '"' + (productFilter===value ? " selected" : "") + '>' + label + '</option>').join("") +
+          '</select></label><div id="admin-products">' + productRows(listedProducts(),Boolean(productFilter)) + '</div>',
+          orders:()=>orderRows(data.orders),settings:()=>settingsMarkup(data.settings,data.whatsapp)}[tab]()) + '</div>';
     }
     if (scroll) window.scrollTo({top:0});
   }
@@ -317,6 +340,10 @@ export async function mountAdmin(root,notify) {
 
   root.onchange=(event)=>{
     const field=event.target;
+    if (field.id==="product-status") {
+      productFilter=field.value;
+      root.querySelector("#admin-products").innerHTML=productRows(listedProducts(),Boolean(productFilter));
+    }
     if (field.id==="photo-upload") void uploadImages(field);
     if (editor && field.name==="kind") {
       readStock();
@@ -352,6 +379,7 @@ export async function mountAdmin(root,notify) {
           await refresh();
           editor=undefined;
           tab="products";
+          productFilter="";
           render(true);
           notify({published:"Producto publicado.",draft:"Borrador guardado.",archived:"Producto archivado."}[status]);
         } catch (error) {errorBox.textContent=error.message;}
@@ -368,10 +396,12 @@ export async function mountAdmin(root,notify) {
         try {
           await write("/api/admin/settings",{
             contact:fields.get("contact"),policy:fields.get("policy"),sizeGuide:fields.get("sizeGuide"),
+            whatsapp:fields.get("whatsapp"),showSampleProducts:fields.has("showSampleProducts"),
             pickup:{enabled:fields.has("pickup"),info:fields.get("pickupInfo")},
             shipping:{enabled:fields.has("shipping"),info:fields.get("shippingInfo"),price:parsePrice(fields.get("shippingPrice")||"0")},
           },"PUT");
           await refresh();
+          render();
           notify("Configuración guardada.");
         } catch (error) {errorBox.textContent=error.message;}
         finally {if (button) button.disabled=false;}
