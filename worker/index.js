@@ -563,7 +563,7 @@ async function api(req,env,url) {
   if (method==="POST" && env.AUTH && path==="/api/session/login") return env.AUTH.respond("login",await body(req));
   if (method==="POST" && env.AUTH && path==="/api/session/logout") return env.AUTH.respond("logout");
   if (path.startsWith("/api/admin") && env.AUTH?.configured===false) {
-    return json({error:"Configurá GREGORIAS_ADMIN_KEY en las variables de Vercel y volvé a desplegar.",setup:"key"},503);
+    return json({error:"Revisá GREGORIAS_ADMIN_KEY y, si la usás, GREGORIAS_ADMIN_PASSWORD en Vercel. Después volvé a desplegar.",setup:"key"},503);
   }
   if (path.startsWith("/api/admin") && !await isAdmin(req,env)) {
     return json({error:"Ingresá al panel de administración.",auth:env.AUTH ? "key" : "account"},401);

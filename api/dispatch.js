@@ -17,7 +17,7 @@ function originalRequest(request) {
 }
 
 export function createHandler(config, connect = openStorage) {
-  const AUTH = adminAuth(config.GREGORIAS_ADMIN_KEY);
+  const AUTH = adminAuth(config.GREGORIAS_ADMIN_KEY,config.GREGORIAS_ADMIN_PASSWORD);
   const tursoAuthToken = config.TURSO_AUTH_TOKEN || config.TURSO_DATABASE_TURSO_AUTH_TOKEN;
   let storage;
   return {

@@ -7,6 +7,9 @@ import {photoViews,shippingPolicyMarkup,sizeGuideMarkup} from "/product-info.js"
 const root = document.querySelector("main");
 const bag = document.getElementById("bag");
 const info = document.getElementById("info");
+const profileMenu = document.getElementById("profile-menu");
+const profileToggle = profileMenu.querySelector("summary");
+const profileContact = document.getElementById("profile-contact");
 const cartKey = "gregorias:bolsa:v1";
 const missingSize = {
   top:"Te falta elegir el talle del top",
@@ -28,6 +31,7 @@ let lastPurchase;
 let timer;
 let checkoutId;
 let submitting = false;
+let lastProfileTap = -Infinity;
 
 function restoreCart() {
   try {
@@ -61,6 +65,8 @@ function shopError(error) {
 
 async function load() {
   shop = await api("/api/shop");
+  const contact = whatsappLink(shop.whatsapp);
+  if (contact) profileContact.href = contact;
   const notice = document.getElementById("notice");
   notice.hidden = !shop.products.length || shop.products.some((p)=>!p.demo);
   notice.textContent = "Catálogo de muestra";
@@ -438,7 +444,25 @@ async function navigate() {
   }
 }
 
+profileToggle.addEventListener("click",(event)=>{
+  if (profileMenu.open && event.timeStamp - lastProfileTap <= 850) {
+    event.preventDefault();
+    location.assign("/admin");
+    return;
+  }
+  lastProfileTap = event.timeStamp;
+});
+
+profileMenu.addEventListener("keydown",(event)=>{
+  if (event.key === "Escape" && profileMenu.open) {
+    profileMenu.open = false;
+    profileToggle.focus();
+  }
+  if (event.target === profileToggle && event.repeat && (event.key === "Enter" || event.key === " ")) event.preventDefault();
+});
+
 document.addEventListener("click",(event)=>{
+  if (profileMenu.open && (!profileMenu.contains(event.target) || profileContact.contains(event.target))) profileMenu.open = false;
   if (event.target===bag || event.target===info) {event.target.close();return;}
   const button=event.target.closest("[data-action]");
   if (!button) return;

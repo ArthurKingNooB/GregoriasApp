@@ -10,7 +10,7 @@ Tienda y panel para vender bikinis de Gregorias. Se puede recorrer todo el pedid
 
 ## Cargar una publicación
 
-Entrá en **Administrar tienda**, iniciá sesión y elegí **Nuevo producto**. Poné nombre, precio en pesos uruguayos, descripción, color, material, cuidados y una guía de medidas si corresponde. Subí las fotos, marcá la portada, seleccioná los talles que ofrecés y poné las unidades disponibles de cada uno. Podés guardar un borrador, revisar la vista previa o publicar. Editá una publicación para cambiar un precio, ajustar el stock o archivarla.
+Tocá dos veces seguidas el ícono de **Perfil**, al lado del carrito. Iniciá sesión y elegí **Nuevo producto**. Poné nombre, precio en pesos uruguayos, descripción, color, material, cuidados y una guía de medidas si corresponde. Subí las fotos, marcá la portada, seleccioná los talles que ofrecés y poné las unidades disponibles de cada uno. Podés guardar un borrador, revisar la vista previa o publicar. Editá una publicación para cambiar un precio, ajustar el stock o archivarla.
 
 Usá **Destacar en el banner y la colección** para incluir la portada de una publicación en el carrusel de la portada. En **Configuración** podés actualizar el WhatsApp, ocultar el catálogo de muestra y cargar las condiciones de entrega, cambios y la guía general de talles. La pestaña **Pedidos** reúne los pedidos hechos con el pago en línea.
 
@@ -20,13 +20,15 @@ Importá este repositorio con el preset **Other**. El archivo `vercel.json` conf
 
 Para guardar productos, fotos y stock desde el panel, conectá una base de Turso Cloud al proyecto en Vercel. La integración agrega `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN`. Las tablas se crean en la primera conexión. [Turso Cloud en Vercel](https://vercel.com/marketplace/tursocloud/database)
 
-Agregá `GREGORIAS_ADMIN_KEY` en **Settings → Environment Variables** con una clave aleatoria de 32 bytes en base64url. En PowerShell podés generar una y copiarla al portapapeles con este comando. Guardala en tu gestor de contraseñas y usala también para ingresar en `/admin`.
+Agregá `GREGORIAS_ADMIN_KEY` en **Settings → Environment Variables** con una clave aleatoria de 32 bytes en base64url. En PowerShell podés generar una y copiarla al portapapeles con este comando. Esta clave firma las sesiones del panel y sirve para ingresar cuando configurás solo esta variable.
 
 ```powershell
 node -e "console.log(require('node:crypto').randomBytes(32).toString('base64url'))" | Set-Clipboard
 ```
 
-Volvé a desplegar después de configurar las variables. Mientras se conecta la base, la página abre con el catálogo de muestra y el carrito por WhatsApp. El número inicial es +598 92 420 997. Podés cambiarlo en **Administrar tienda → Configuración** o con `GREGORIAS_WHATSAPP` en Vercel antes de habilitar el panel. Si querés ofrecer pago en línea, también podés conectar Mercado Pago y configurar las entregas.
+Para ingresar con una contraseña más fácil de recordar, agregá `GREGORIAS_ADMIN_PASSWORD` como variable sensible de Producción y conservá `GREGORIAS_ADMIN_KEY` para firmar las sesiones. Elegí una frase de 12 a 128 caracteres, sin espacios al principio ni al final. Guardala en tu gestor de contraseñas. El cambio cierra las sesiones del panel al volver a desplegar.
+
+Volvé a desplegar después de configurar las variables. Mientras se conecta la base, la página abre con el catálogo de muestra y el carrito por WhatsApp. El número inicial es +598 92 420 997. Podés cambiarlo en **Configuración** dentro del panel o con `GREGORIAS_WHATSAPP` en Vercel antes de habilitarlo. Si querés ofrecer pago en línea, también podés conectar Mercado Pago y configurar las entregas.
 
 ## Ejecutar en Windows
 

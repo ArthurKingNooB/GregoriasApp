@@ -23,8 +23,17 @@
       </div>
       <a href="/" class="wordmark" aria-label="Gregorias, inicio">gregorias<span>.</span></a>
       <div class="nav-actions">
+        <details class="profile-menu" id="profile-menu">
+          <summary class="profile-toggle" aria-label="Perfil">
+            <span class="profile-symbol" aria-hidden="true"></span>
+          </summary>
+          <div class="profile-options">
+            <p>Mi perfil</p>
+            <a id="profile-contact" href="https://www.instagram.com/thegregorias_/" rel="noopener noreferrer" target="_blank">Consultar un pedido</a>
+          </div>
+        </details>
         <button type="button" class="bag-toggle plain" data-action="bag" aria-label="Abrir carrito">
-          <span class="bag-symbol" aria-hidden="true"></span> <span>Carrito</span> <span class="bag-count" id="bag-count">0</span>
+          <span class="bag-symbol" aria-hidden="true"></span> <span class="bag-label">Carrito</span> <span class="bag-count" id="bag-count">0</span>
         </button>
         <a href="/" class="back-link" hidden>Volver a la tienda</a>
       </div>
@@ -44,7 +53,6 @@
       </nav>
       <nav aria-label="Gregorias">
         <a href="https://www.instagram.com/thegregorias_/" rel="noopener noreferrer" target="_blank">Instagram</a>
-        <a href="/admin">Administrar tienda</a>
       </nav>
     </div>
   </footer>

@@ -192,7 +192,7 @@ export async function mountAdmin(root,notify) {
     if (error.status!==401) throw error;
     const login = error.auth==="key"
       ? '<form id="admin-login" class="admin-login"><label class="field">Clave de administración' +
-        '<input name="key" type="password" autocomplete="current-password" maxlength="43" required></label>' +
+        '<input name="key" type="password" autocomplete="current-password" maxlength="128" required></label>' +
         '<p class="form-error" role="alert"></p><button class="btn" type="submit">Ingresar al panel</button></form>'
       : '<p>Ingresá con la cuenta habilitada para administrar la tienda.</p><a class="btn" target="_top" href="/signin-with-chatgpt?return_to=%2Fadmin">Ingresar al panel</a>';
     root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1>' + login + '</div>';

@@ -152,6 +152,32 @@ test("la función de Vercel guarda una publicación con foto y procesa un pedido
   assert.equal(data.orders[0].total,item.price);
 });
 
+test("una contraseña de administración reemplaza el ingreso con la clave de firma y renueva la sesión",async(t)=>{
+  const client = createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const storage = await storageFromClient(client);
+  const key = randomBytes(32).toString("base64url");
+  const options = {TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured",GREGORIAS_ADMIN_KEY:key};
+  const handlerWith = (password)=>createHandler({...options,GREGORIAS_ADMIN_PASSWORD:password},async()=>storage);
+
+  const original = await request(handlerWith(),"/api/session/login",json({key}));
+  assert.equal(original.status,200);
+  const originalCookie = original.headers.get("set-cookie").split(";")[0];
+
+  const password = "Marea faro coco";
+  const secured = handlerWith(password);
+  assert.equal((await request(secured,"/api/admin",{headers:{Cookie:originalCookie}})).status,401);
+  assert.equal((await request(secured,"/api/session/login",json({key}))).status,401);
+  assert.equal((await request(secured,"/api/session/login",json({key:"Contraseña incorrecta"}))).status,401);
+
+  const login = await request(secured,"/api/session/login",json({key:password}));
+  assert.equal(login.status,200);
+  const headers = {Cookie:login.headers.get("set-cookie").split(";")[0]};
+  assert.equal((await request(secured,"/api/admin",{headers})).status,200);
+  assert.equal((await request(handlerWith("Sombra agua luna"),"/api/admin",{headers})).status,401);
+  assert.equal((await request(handlerWith("12345678"),"/api/admin")).status,503);
+});
+
 test("las medidas por pieza, los tipos de foto y la política se guardan sin cambiar la ficha de muestra",async(t)=>{
   const client = createClient({url:"file::memory:"});
   t.after(()=>client.close());
