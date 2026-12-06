@@ -1,16 +1,21 @@
 const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
+const FIT_SIZES = ["S", "M", "L"];
+const MEASUREMENT = /^([0-9]{1,3}(?:[.,][0-9]{1,2})?)(?:\s*[-–—]\s*([0-9]{1,3}(?:[.,][0-9]{1,2})?))?$/;
 const PRODUCT_STATUS = ["draft", "published", "archived"];
 const IMAGE = /^\/(?:assets\/[a-z0-9-]+\.jpg|media\/[a-f0-9-]{36})$/;
 const UUID = /^[a-f0-9-]{36}$/;
 const RECEIPT = /^[a-f0-9]{32}$/;
 const MAX_PRICE = 999999900;
 const DEFAULT_WHATSAPP = "59892420997";
+const SHIPPING_TOPICS = {
+  zones:"las zonas de entrega",cost:"el costo de envío",timing:"los plazos estimados",changes:"las condiciones de cambio",
+};
 const DEMO_METHODS = [
   { id:"pickup", name:"Retiro de prueba", info:"Maldonado · a coordinar", price:0, address:false },
   { id:"shipping", name:"Envío de prueba", info:"Entrega simulada", price:24000, address:true },
 ];
 const EMPTY_SETTINGS = {
-  contact:"", whatsapp:"", policy:"", sizeGuide:"", showSampleProducts:true,
+  contact:"", whatsapp:"", policy:"", sizeGuide:"", showSampleProducts:true, shippingPolicy:{},
   pickup:{ enabled:false, info:"" },
   shipping:{ enabled:false, info:"", price:0 },
 };
@@ -50,7 +55,7 @@ export function sampleCatalog(hostedWhatsApp) {
     ...product,...details,variants:Object.fromEntries(Object.entries(variants).map(([key,stock])=>[key,stock>0])),
   }));
   return {
-    products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:"",
+    products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:"",shippingPolicy:{},
     whatsapp:storeWhatsApp("",hostedWhatsApp),
   };
 }
@@ -171,16 +176,42 @@ async function catalog(db, {admin = false, hideSamples = false, slug = ""} = {})
   });
 }
 
+function sizeMeasurements(input) {
+  const result = {};
+  for (const [piece,measure] of [["top","busto"],["bottom","cadera"]]) {
+    const ranges = {};
+    for (const size of FIT_SIZES) {
+      const label = "el contorno de " + measure + " para el talle " + size;
+      const range = string(input?.[piece]?.[size],24,label);
+      if (!range) continue;
+      const match = MEASUREMENT.exec(range);
+      if (!match) throw new ShopError("Ingresá " + label + " en centímetros, como un valor o un rango con guion.");
+      const [,start,end] = match;
+      const min = Number(start.replace(",","."));
+      const max = end ? Number(end.replace(",",".")) : min;
+      if (min<=0 || max<min) throw new ShopError("Revisá " + label + ". Cargá primero la medida menor.");
+      const from = String(min).replace(".",",");
+      const to = String(max).replace(".",",");
+      ranges[size] = min===max ? from : from + "–" + to;
+    }
+    if (Object.keys(ranges).length) result[piece] = ranges;
+  }
+  return result;
+}
+
 function editProduct(input, old) {
   const name = string(input.name, 75, "el nombre", true);
   const price = money(input.price, 0, "el precio en pesos uruguayos");
   const status = PRODUCT_STATUS.includes(input.status) ? input.status : "draft";
   const kind = input.kind === "mix" ? "mix" : "set";
   const pieces = kind === "mix" ? ["top","bottom"] : ["set"];
+  const previousDetails = old ? JSON.parse(old.details) : {};
   const images = list(input.images, 8, "las fotos").map((image) => {
     const url = string(image?.url, 100, "la foto", true);
     if (!IMAGE.test(url)) throw new ShopError("Subí las fotos desde el panel.");
-    return {url, alt:string(image.alt, 130, "el texto alternativo")};
+    const alt = string(image.alt, 130, "el texto alternativo");
+    const view = image.view ?? previousDetails.images?.find((photo)=>photo.url===url)?.view;
+    return view==="back" || view==="fit" ? {url,alt,view} : {url,alt};
   });
   const details = {
     description:string(input.description, 2400, "la descripción"),
@@ -188,6 +219,7 @@ function editProduct(input, old) {
     fabric:string(input.fabric, 160, "el material"),
     care:string(input.care, 650, "los cuidados"),
     sizeGuide:string(input.sizeGuide, 900, "la guía del modelo"),
+    sizeMeasurements:sizeMeasurements(input.sizeMeasurements ?? previousDetails.sizeMeasurements),
     images,
   };
   if (!input.variants || typeof input.variants !== "object" || Array.isArray(input.variants)) throw new ShopError("Revisá los talles.");
@@ -496,6 +528,9 @@ async function adminSettings(req, db) {
     whatsapp:whatsappNumber(whatsapp),
     showSampleProducts:data.showSampleProducts === undefined ? current.showSampleProducts !== false : data.showSampleProducts === true,
     policy:string(data.policy,3000,"las condiciones de la tienda"),
+    shippingPolicy:Object.fromEntries(Object.entries(SHIPPING_TOPICS).map(([key,label])=>[
+      key,string(data.shippingPolicy?.[key] ?? current.shippingPolicy?.[key],900,label),
+    ])),
     sizeGuide:string(data.sizeGuide,1800,"la guía general de talles"),
     pickup:{enabled:data.pickup?.enabled === true,info:string(data.pickup?.info,220,"las condiciones de retiro",data.pickup?.enabled === true)},
     shipping:{enabled:data.shipping?.enabled === true,info:string(data.shipping?.info,220,"las zonas y plazos de envío",data.shipping?.enabled === true),
@@ -530,7 +565,7 @@ async function api(req,env,url) {
     const conf = await settings(db);
     return json({
       products:await catalog(db,{hideSamples:real || conf.showSampleProducts===false}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
-      delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy,
+      delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy, shippingPolicy:conf.shippingPolicy || {},
       whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),
     });
   }

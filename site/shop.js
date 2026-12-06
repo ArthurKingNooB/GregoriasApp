@@ -2,11 +2,17 @@ import {api,write,e,price,image,sizes,labelPayment,labelDelivery} from "/shared.
 import {bannerMarkup,mountBanner} from "/banner.js";
 import {openPhotoZoom} from "/photo-zoom.js";
 import {whatsappLink,whatsappOrder} from "/ordering.js";
+import {photoViews,shippingPolicyMarkup,sizeGuideMarkup} from "/product-info.js";
 
 const root = document.querySelector("main");
 const bag = document.getElementById("bag");
 const info = document.getElementById("info");
 const cartKey = "gregorias:bolsa:v1";
+const missingSize = {
+  top:"Te falta elegir el talle del top",
+  bottom:"Te falta elegir el talle de la bombacha",
+  set:"Te falta elegir el talle del conjunto",
+};
 let shop;
 let cart = restoreCart();
 let section = location.pathname.replace(/\/$/,"") || "/";
@@ -121,6 +127,24 @@ function showGrid() {
   grid.innerHTML = '<div class="product-grid">' + products.map((p)=>productCard(p,mixed)).join("") + '</div>';
 }
 
+function photoName(product,photo) {
+  const view = photo && photoViews[photo.view];
+  return view ? product.name + " · " + view : product.name;
+}
+
+function galleryMarkup(product) {
+  const photo = product.images[mediaIndex] || product.images[0];
+  const zoom = photo ? '<button type="button" class="detail-zoom" data-action="zoom" aria-label="Ampliar foto de ' +
+    e(photoName(product,photo)) + '">' + image(photo,photoName(product,photo)) + '<span aria-hidden="true">Ampliar foto</span></button>' : "";
+  const thumbs = product.images.length > 1 ? '<div class="thumbs" aria-label="Fotos de ' + e(product.name) + '">' + product.images.map((pic,i)=>{
+    const label = photoViews[pic.view] || (i===0 ? "Portada" : "Foto " + (i+1));
+    return '<button type="button" data-action="photo" data-index="' + i + '" aria-pressed="' + (i===mediaIndex) +
+      '" aria-label="Ver ' + label.toLowerCase() + '"><span class="thumb-picture">' +
+      image(pic,photoName(product,pic)) + '</span><span class="thumb-caption">' + label + '</span></button>';
+  }).join("") + '</div>' : "";
+  return zoom ? '<div class="detail-photo">' + zoom + '</div>' + thumbs : "";
+}
+
 function detail(slug) {
   current = shop.products.find((p)=>p.slug===slug);
   if (!current) {
@@ -128,33 +152,28 @@ function detail(slug) {
     return;
   }
   const p=current;
+  const available=isAvailable(p);
   document.title = p.name + " · Gregorias";
-  const photo = p.images[mediaIndex] || p.images[0];
-  const zoom = photo ? '<button type="button" class="detail-zoom" data-action="zoom" aria-label="Ampliar foto de ' + e(p.name) + '">' +
-    image(photo,p.name) + '<span aria-hidden="true">Ampliar foto</span></button>' : image(photo,p.name);
-  const thumbs = p.images.length > 1 ? '<div class="thumbs" aria-label="Fotos de ' + e(p.name) + '">' + p.images.map((pic,i)=>
-    '<button type="button" data-action="photo" data-index="' + i + '" aria-pressed="' + (i===mediaIndex) +
-    '" aria-label="Ver foto ' + (i+1) + '">' + image(pic,p.name) + '</button>').join("") + '</div>' : "";
   const fields = (p.kind==="mix" ? [["top","Talle del top"],["bottom","Talle de la bombacha"]] : [["set","Talle"]]).map(([piece,title])=>{
     const offered = sizes.filter((size)=>Object.hasOwn(p.variants,piece+":"+size));
-    return '<fieldset class="size-group"><legend>' + title + '</legend><div class="sizes">' + offered.map((size)=>
+    return '<fieldset class="size-group" data-size-group="' + piece + '"><legend>' + title + '</legend><div class="sizes">' + offered.map((size)=>
       '<button type="button" class="size" data-action="size" data-piece="' + piece + '" data-size="' + size +
       '" aria-pressed="' + (selected[piece]===size) + '"' + (!p.variants[piece+":"+size]?' disabled aria-label="' + size + ' agotado"':"") +
-      '>' + size + '</button>').join("") + '</div></fieldset>';
+      '>' + size + '</button>').join("") + '</div><p class="size-error form-error" id="size-error-' + piece + '" role="alert"></p></fieldset>';
   }).join("");
   const facts = [["Color",p.color],["Material",p.fabric],["Cuidados",p.care]].filter(([,value])=>value);
   const related=shop.products.filter((model)=>model.id!==p.id && isAvailable(model)).slice(0,3);
   root.innerHTML = '<div class="shell detail-wrap"><nav class="breadcrumb" aria-label="Ruta"><a href="/#coleccion">Colección</a><span aria-hidden="true">/</span><span>' +
-    e(p.name) + '</span></nav><div class="detail"><div class="gallery"><div class="detail-photo">' +
-    zoom + '</div>' + thumbs +
-    (isAvailable(p) ? '<a class="mobile-size-link btn secondary" href="#talles">Elegir talle de ' + e(p.name) + '</a>' : '') +
+    e(p.name) + '</span></nav><div class="detail"><div class="gallery" data-product-photos>' + galleryMarkup(p) +
     '</div><section class="detail-copy"><h1>' + e(p.name) + '</h1><p class="detail-price">' +
     e(price(p.price)) + ' <span>UYU</span></p>' +
     (p.demo ? '<p class="small muted">Modelo y precio de muestra</p>' : "") +
+    (available ? '<a class="mobile-size-link btn secondary" href="#talles" data-action="choose-size">Elegir talle</a>' : "") +
     '<p class="description">' + e(p.description) + '</p><p class="piece-note">Incluye top y bombacha</p>' +
     '<div id="talles" class="talle-picker">' + fields + '</div><button type="button" data-action="guide" class="text-button">Consultar guía de talles</button>' +
-    '<button type="button" class="btn add-btn" data-action="add"' + (!isAvailable(p)?" disabled":"") + '>' +
-    (isAvailable(p)?"Agregar al carrito":"Agotado") + '</button><p id="size-error" class="form-error" role="alert"></p>' +
+    '<button type="button" class="btn add-btn" data-action="add"' + (available?' aria-describedby="order-note"':" disabled") + '>' +
+    (available?"Agregar al carrito":"Agotado") + '</button>' +
+    (available ? '<p class="small muted order-note" id="order-note">Armá tu pedido y confirmá disponibilidad por WhatsApp</p>' : "") +
     (facts.length ? '<dl class="facts">' + facts.map(([term,definition])=>'<div><dt>' + term + '</dt><dd>' + e(definition) + '</dd></div>').join("") + '</dl>' : "") +
     '<button type="button" class="text-button" data-action="policy">Envíos y cambios</button></section></div>' +
     (related.length ? '<section class="related" aria-labelledby="related-title"><h2 id="related-title">Más de la colección</h2><div class="product-grid">' +
@@ -162,9 +181,35 @@ function detail(slug) {
 }
 
 function setSize(button) {
+  const group = button.closest("fieldset");
   selected[button.dataset.piece]=button.dataset.size;
-  for (const option of button.closest("fieldset").querySelectorAll(".size")) option.setAttribute("aria-pressed",String(option===button));
-  document.getElementById("size-error").textContent="";
+  for (const option of group.querySelectorAll(".size")) option.setAttribute("aria-pressed",String(option===button));
+  showSizeError(group,"");
+}
+
+function showSizeError(group,message) {
+  const error = group.querySelector(".size-error");
+  error.textContent = message;
+  for (const control of [group,...group.querySelectorAll(".size:not(:disabled)")]) {
+    if (message) control.setAttribute("aria-describedby",error.id);
+    else control.removeAttribute("aria-describedby");
+  }
+  if (message) group.setAttribute("aria-invalid","true");
+  else group.removeAttribute("aria-invalid");
+}
+
+function validateSizes() {
+  let firstMissing;
+  for (const group of root.querySelectorAll("[data-size-group]")) {
+    const piece = group.dataset.sizeGroup;
+    const valid = current.variants[piece+":"+selected[piece]];
+    showSizeError(group,valid ? "" : missingSize[piece]);
+    if (!valid) firstMissing ||= group;
+  }
+  if (!firstMissing) return true;
+  firstMissing.querySelector(".size:not(:disabled)")?.focus({preventScroll:true});
+  firstMissing.scrollIntoView({block:"nearest"});
+  return false;
 }
 
 function cartKeyFor(row) {
@@ -172,12 +217,8 @@ function cartKeyFor(row) {
 }
 
 function addItem() {
+  if (!validateSizes()) return;
   const item = current.kind==="mix" ? {top:selected.top,bottom:selected.bottom} : {size:selected.set};
-  if (Object.values(item).some((size)=>!size)) {
-    document.getElementById("size-error").textContent = current.kind==="mix" ?
-      "Elegí un talle de top y otro de bombacha para continuar." : "Elegí el talle del conjunto para continuar.";
-    return;
-  }
   item.id = current.id;
   item.quantity = 1;
   const existing = cart.find((r)=>cartKeyFor(r)===cartKeyFor(item));
@@ -346,17 +387,17 @@ async function receipt(token) {
 function information(kind) {
   const data=shop||{};
   const whatsapp = whatsappLink(data.whatsapp);
-  const content={
-    guide:["Guía de talles",current?.sizeGuide || data.sizeGuide || "Consultá a Gregorias con tus medidas de busto y cadera para elegir el talle."],
-    policy:["Envíos y cambios",data.policy || "Consultá por WhatsApp las zonas de entrega, los plazos y las condiciones de cambio de tu bikini."],
-    withdrawal:["Botón de arrepentimiento","Si necesitás dejar sin efecto una compra a distancia, comunicate con Gregorias indicando el número de pedido y el correo de la compra."],
-  }[kind];
-  info.innerHTML='<div class="drawer-head"><h2 id="info-title">' + e(content[0]) + '</h2><button type="button" class="close-button" data-action="close" aria-label="Cerrar">×</button></div>' +
-    '<div class="info-body"><p class="preserve-lines">' + e(content[1]) + '</p>' +
+  const [title,body]={
+    guide:()=>["Guía de talles",sizeGuideMarkup(current,data.sizeGuide)],
+    policy:()=>["Envíos y cambios",shippingPolicyMarkup(data)],
+    withdrawal:()=>["Botón de arrepentimiento","<p>Si necesitás dejar sin efecto una compra a distancia, comunicate con Gregorias indicando el número de pedido y el correo de la compra.</p>"],
+  }[kind]();
+  info.innerHTML='<div class="drawer-head"><h2 id="info-title">' + title + '</h2><button type="button" class="close-button" data-action="close" aria-label="Cerrar">×</button></div>' +
+    '<div class="info-body">' + body + '<div class="info-contact">' +
     (data.contact ? '<p>Contacto ' + e(data.contact) + '</p>' : "") +
     '<a href="' + e(whatsapp || "https://www.instagram.com/thegregorias_/") + '" target="_blank" rel="noopener noreferrer" class="text-button">' +
     (whatsapp ? "Consultar por WhatsApp" : "Gregorias en Instagram") + '</a>' +
-    '</div>';
+    '</div></div>';
   info.showModal();
 }
 
@@ -398,8 +439,17 @@ document.addEventListener("click",(event)=>{
   if (action==="close") button.closest("dialog")?.close();
   if (["guide","policy","withdrawal"].includes(action)) information(action);
   if (action==="retry") void navigate().catch(shopError);
+  if (action==="choose-size") {
+    event.preventDefault();
+    const picker=document.getElementById("talles");
+    picker.querySelector(".size:not(:disabled)")?.focus({preventScroll:true});
+    picker.scrollIntoView({block:"start"});
+  }
   if (action==="size") setSize(button);
-  if (action==="zoom" && current) openPhotoZoom(current.images[mediaIndex] || current.images[0],current.name,button);
+  if (action==="zoom" && current) {
+    const photo = current.images[mediaIndex] || current.images[0];
+    openPhotoZoom(photo,photoName(current,photo),button);
+  }
   if (action==="clear-filters") {
     search="";
     filter="";
@@ -410,8 +460,9 @@ document.addEventListener("click",(event)=>{
   }
   if (action==="photo" && current) {
     mediaIndex=Number(button.dataset.index);
-    detail(current.slug);
-    root.querySelector('[data-action="photo"][data-index="' + mediaIndex + '"]')?.focus({preventScroll:true});
+    const gallery=button.closest("[data-product-photos]");
+    gallery.innerHTML=galleryMarkup(current);
+    gallery.querySelector('[data-action="photo"][data-index="' + mediaIndex + '"]')?.focus({preventScroll:true});
   }
   if (action==="add") addItem();
   if (action==="bag") {

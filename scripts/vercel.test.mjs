@@ -116,3 +116,55 @@ test("la función de Vercel guarda una publicación con foto y procesa un pedido
   assert.equal(data.products.find((product)=>product.id===item.id).variants["set:M"],0);
   assert.equal(data.orders[0].total,item.price);
 });
+
+test("las medidas por pieza, los tipos de foto y la política se guardan sin cambiar la ficha de muestra",async(t)=>{
+  const client = createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const key = randomBytes(32).toString("base64url");
+  const config = {TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured",GREGORIAS_ADMIN_KEY:key};
+  const handler = createHandler(config,()=>storageFromClient(client));
+  const login = await request(handler,"/api/session/login",json({key}));
+  assert.equal(login.status,200);
+  const headers = {Cookie:login.headers.get("set-cookie").split(";")[0]};
+  const panel = await (await request(handler,"/api/admin",{headers})).json();
+  const original = panel.products.find((product)=>product.slug==="mimosa");
+  const path = "/api/admin/products/" + original.id;
+
+  const invalid = {...original,sizeMeasurements:{top:{S:"90–80"}}};
+  assert.equal((await request(handler,path,json(invalid,{headers,method:"PUT"}))).status,400);
+
+  const product = {...original,
+    sizeMeasurements:{top:{S:"81,5 - 85",M:"87",L:"90–96"},bottom:{S:"88–92",M:"93–97",L:"98–103"}},
+    images:[...original.images,{url:"/assets/rayas.jpg",alt:"Foto de prueba",view:"back"},
+      {url:"/assets/safira.jpg",alt:"Foto de prueba",view:"fit"}],
+  };
+  const response = await request(handler,path,json(product,{headers,method:"PUT"}));
+  assert.equal(response.status,200);
+  const saved = await response.json();
+  assert.equal(saved.slug,"mimosa");
+  assert.equal(saved.demo,true);
+  assert.deepEqual(saved.images[0],original.images[0]);
+  assert.deepEqual(saved.sizeMeasurements,{
+    top:{S:"81,5–85",M:"87",L:"90–96"},bottom:{S:"88–92",M:"93–97",L:"98–103"},
+  });
+
+  const shippingPolicy = {
+    zones:"Zona de prueba", cost:"Costo de prueba", timing:"Plazo de prueba", changes:"Condiciones de prueba",
+  };
+  const settings = await request(handler,"/api/admin/settings",json({
+    ...panel.settings,shippingPolicy:{...shippingPolicy,zones:" Zona de prueba "},
+  },{headers,method:"PUT"}));
+  assert.equal(settings.status,200);
+  const shop = await (await request(handler,"/api/shop")).json();
+  assert.deepEqual(shop.shippingPolicy,shippingPolicy);
+  const mimosa = shop.products.find((model)=>model.slug==="mimosa");
+  assert.deepEqual(mimosa.sizeMeasurements,saved.sizeMeasurements);
+  assert.deepEqual(mimosa.images.slice(1).map((photo)=>photo.view),["back","fit"]);
+
+  const {sizeMeasurements:_,...legacy} = {...saved,images:saved.images.map(({url,alt})=>({url,alt}))};
+  const edited = await request(handler,path,json(legacy,{headers,method:"PUT"}));
+  assert.equal(edited.status,200);
+  const preserved = await edited.json();
+  assert.deepEqual(preserved.sizeMeasurements,mimosa.sizeMeasurements);
+  assert.deepEqual(preserved.images,mimosa.images);
+});

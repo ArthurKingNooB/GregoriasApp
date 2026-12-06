@@ -1,4 +1,5 @@
 import {api,write,e,price,priceInput,parsePrice,sizes,image,labelPayment,labelDelivery} from "/shared.js";
+import {fitPieces,fitSizes,photoViews,shippingTopics} from "/product-info.js";
 
 const productStatus = {draft:"Borrador",published:"Publicado",archived:"Archivado"};
 const productName = {set:"Conjunto cerrado",mix:"Talles combinables"};
@@ -49,12 +50,24 @@ function stockEditor(kind,variants) {
   ).join("");
 }
 
+function measurementEditor(product) {
+  return '<div id="measurement-editor"' + (product.kind==="mix" ? "" : " hidden") + '>' +
+    '<h3>Medidas en centímetros</h3><p class="small muted">Cargá los contornos confirmados para este modelo como un valor o un rango con guion.</p>' +
+    fitPieces.map(({key,title,measure})=>'<fieldset class="inventory-field"><legend>' + title + ' · ' + measure + '</legend>' +
+      '<div class="measurement-fields">' + fitSizes.map((size)=>
+        input("measurement-"+key+"-"+size,measure + " " + size,product.sizeMeasurements?.[key]?.[size],'maxlength="24"')
+      ).join("") + '</div></fieldset>').join("") + '</div>';
+}
+
 function photoEditor(images) {
   if (!images.length) return '<p class="muted">Subí al menos una foto para que la bikini pueda publicarse.</p>';
   return '<div class="editor-photos">' + images.map((pic,i)=>
     '<div class="editor-photo">' + image(pic,"Foto de producto") +
-    '<div class="photo-fields">' + '<label class="field">' + (i===0?"Portada":"Foto "+(i+1)) +
+    '<div class="photo-fields">' + '<label class="field">' + (i===0?"Descripción de la portada":"Descripción de la foto "+(i+1)) +
     '<input value="' + e(pic.alt) + '" maxlength="130" placeholder="Descripción para accesibilidad" data-alt="' + i + '"></label>' +
+    '<label class="field">Vista de la foto ' + (i+1) + '<select data-photo-view="' + i + '"><option value="">General</option>' +
+    Object.entries(photoViews).map(([value,label])=>'<option value="' + value + '"' + (pic.view===value?" selected":"") + '>' + label + '</option>').join("") +
+    '</select></label>' +
     '<div class="photo-buttons">' +
     (i ? '<button class="text-button" type="button" data-admin="cover" data-index="' + i + '">Usar de portada</button>' : "") +
     '<button class="text-button" type="button" data-admin="remove-photo" data-index="' + i + '">Quitar foto</button>' +
@@ -78,7 +91,8 @@ function editMarkup(editor) {
     '<option value="mix"' + (p.kind==="mix"?" selected":"") + '>Elegir talle de top y bombacha por separado</option>' +
     '</select></label><p class="small muted">Marcá los talles que ofrecés y cargá las unidades disponibles para cada uno.</p>' +
     '<div id="stock-editor">' + stockEditor(p.kind,editor.variantDraft) + '</div>' +
-    textarea("sizeGuide","Guía de medidas para este modelo",p.sizeGuide,'rows="3" maxlength="900" placeholder="Ej. Talle S · busto 82–86 cm, cadera 90–94 cm"') + '</section></div>' +
+    measurementEditor(p) +
+    textarea("sizeGuide","Notas de la guía de talles",p.sizeGuide,'rows="3" maxlength="900"') + '</section></div>' +
     '<aside class="form-stack"><section class="admin-panel"><h2>Fotos de producto</h2><label class="upload-box">' +
     '<span>Subir fotos</span><small>Hasta 8 imágenes JPG, PNG o WebP</small><input id="photo-upload" aria-label="Subir fotos" type="file" multiple accept="image/*"></label>' +
     '<p id="upload-status" class="small" role="status"></p><div id="photo-editor">' + photoEditor(editor.photos) + '</div></section>' +
@@ -124,9 +138,11 @@ function settingsMarkup(data,activeWhatsApp) {
     '<label class="check"><input type="checkbox" name="shipping"' + (data.shipping.enabled?" checked":"") + '> Ofrecer envío</label>' +
     input("shippingInfo","Cobertura y plazo de entrega",data.shipping.info,'maxlength="220"') +
     input("shippingPrice","Costo fijo de envío en UYU",priceInput(data.shipping.price),'inputmode="decimal"') + '</section>' +
+    '<section class="admin-panel"><h2>Envíos y cambios en la tienda</h2><p class="small muted">Cargá las condiciones confirmadas para que aparezcan en las fichas.</p>' +
+    shippingTopics.map(({key,title})=>textarea("policy-"+key,title,data.shippingPolicy?.[key],'rows="2" maxlength="900"')).join("") + '</section>' +
     '<section class="admin-panel"><h2>Información para clientes</h2>' +
     input("contact","Correo o teléfono de contacto",data.contact,'maxlength="160"') +
-    textarea("policy","Condiciones de entrega, cambios, devoluciones y privacidad",data.policy,'rows="5" maxlength="3000"') +
+    textarea("policy","Otras condiciones para clientes",data.policy,'rows="5" maxlength="3000"') +
     textarea("sizeGuide","Guía general de talles",data.sizeGuide,'rows="4" maxlength="1800"') +
     '<label class="check"><input type="checkbox" name="showSampleProducts"' + (data.showSampleProducts!==false ? " checked" : "") +
     '> Mostrar productos de muestra en la tienda</label>' +
@@ -237,11 +253,14 @@ export async function mountAdmin(root,notify) {
     const kind=fields.get("kind");
     const variants=Object.fromEntries(Object.entries(editor.variantDraft).filter(([variant])=>
       kind==="set" ? variant.startsWith("set:") : !variant.startsWith("set:")));
+    const sizeMeasurements=Object.fromEntries(fitPieces.map(({key})=>[
+      key,Object.fromEntries(fitSizes.map((size)=>[size,fields.get("measurement-"+key+"-"+size)])),
+    ]));
     return {
       name:fields.get("name"),description:fields.get("description"),color:fields.get("color"),
       fabric:fields.get("fabric"),care:fields.get("care"),sizeGuide:fields.get("sizeGuide"),
       price:fields.get("price")?.trim() ? parsePrice(fields.get("price")) : 0,
-      kind,variants,images:editor.photos,status,version:editor.product.version,
+      kind,variants,sizeMeasurements,images:editor.photos,status,version:editor.product.version,
       featured:fields.has("featured"),demo:fields.has("demo"),
     };
   }
@@ -340,6 +359,7 @@ export async function mountAdmin(root,notify) {
 
   root.onchange=(event)=>{
     const field=event.target;
+    if (editor && field.dataset.photoView!==undefined) editor.photos[Number(field.dataset.photoView)].view=field.value;
     if (field.id==="product-status") {
       productFilter=field.value;
       root.querySelector("#admin-products").innerHTML=productRows(listedProducts(),Boolean(productFilter));
@@ -354,6 +374,7 @@ export async function mountAdmin(root,notify) {
         }
       }
       root.querySelector("#stock-editor").innerHTML=stockEditor(field.value,editor.variantDraft);
+      root.querySelector("#measurement-editor").hidden=field.value!=="mix";
     }
     if (field.dataset.stockEnabled) {
       field.closest(".inventory-size").querySelector('[type="number"]').disabled=!field.checked;
@@ -396,6 +417,7 @@ export async function mountAdmin(root,notify) {
         try {
           await write("/api/admin/settings",{
             contact:fields.get("contact"),policy:fields.get("policy"),sizeGuide:fields.get("sizeGuide"),
+            shippingPolicy:Object.fromEntries(shippingTopics.map(({key})=>[key,fields.get("policy-"+key)])),
             whatsapp:fields.get("whatsapp"),showSampleProducts:fields.has("showSampleProducts"),
             pickup:{enabled:fields.has("pickup"),info:fields.get("pickupInfo")},
             shipping:{enabled:fields.has("shipping"),info:fields.get("shippingInfo"),price:parsePrice(fields.get("shippingPrice")||"0")},
