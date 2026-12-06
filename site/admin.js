@@ -192,25 +192,35 @@ export async function mountAdmin(root,notify) {
     if (error.status!==401) throw error;
     const login = error.auth==="key"
       ? '<form id="admin-login" class="admin-login"><label class="field">Clave de administración' +
-        '<input name="key" type="password" autocomplete="current-password" maxlength="128" required></label>' +
-        '<p class="form-error" role="alert"></p><button class="btn" type="submit">Ingresar al panel</button></form>'
+        '<input id="admin-password" name="key" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" maxlength="128" required></label>' +
+        '<p class="form-error" role="alert"></p><button class="btn" type="submit">Ingresar al panel</button> ' +
+        '<button class="text-button small" type="button" aria-controls="admin-password">Mostrar contraseña</button></form>'
       : '<p>Ingresá con la cuenta habilitada para administrar la tienda.</p><a class="btn" target="_top" href="/signin-with-chatgpt?return_to=%2Fadmin">Ingresar al panel</a>';
     root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1>' + login + '</div>';
     const form = root.querySelector("#admin-login");
-    if (form) form.onsubmit=async(event)=>{
-      event.preventDefault();
-      const button=form.querySelector("button");
+    if (form) {
+      const input=form.elements.key;
+      const toggle=form.querySelector('[aria-controls="admin-password"]');
+      const submit=form.querySelector('button[type="submit"]');
       const errorBox=form.querySelector(".form-error");
-      errorBox.textContent="";
-      button.disabled=true;
-      try {
-        await write("/api/session/login",{key:form.elements.key.value.trim()});
-        location.reload();
-      } catch (loginError) {
-        errorBox.textContent=loginError.message;
-        button.disabled=false;
-      }
-    };
+      toggle.addEventListener("click",()=>{
+        const show=input.type==="password";
+        input.type=show ? "text" : "password";
+        toggle.textContent=show ? "Ocultar contraseña" : "Mostrar contraseña";
+      });
+      form.onsubmit=async(event)=>{
+        event.preventDefault();
+        errorBox.textContent="";
+        submit.disabled=true;
+        try {
+          await write("/api/session/login",{key:input.value.trim()});
+          location.reload();
+        } catch (loginError) {
+          errorBox.textContent=loginError.message;
+          submit.disabled=false;
+        }
+      };
+    }
     return;
   }
 
