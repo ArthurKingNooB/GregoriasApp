@@ -18,18 +18,19 @@ function originalRequest(request) {
 
 export function createHandler(config, connect = openStorage) {
   const AUTH = adminAuth(config.GREGORIAS_ADMIN_KEY);
+  const tursoAuthToken = config.TURSO_AUTH_TOKEN || config.TURSO_DATABASE_TURSO_AUTH_TOKEN;
   let storage;
   return {
     async fetch(incoming) {
       const req = originalRequest(incoming);
       if (!req) return response({error:"No encontramos esta página."},404);
       const path = new URL(req.url).pathname;
-      if (!config.TURSO_DATABASE_URL || !config.TURSO_AUTH_TOKEN) {
+      if (!config.TURSO_DATABASE_URL || !tursoAuthToken) {
         if (req.method==="GET" && path==="/api/shop") return response(sampleCatalog(config.GREGORIAS_WHATSAPP));
         return response({error:"Conectá Turso en Vercel para guardar publicaciones, fotos y stock.",setup:"storage"},503);
       }
       try {
-        storage ||= connect(config).catch((error)=>{storage=undefined;throw error;});
+        storage ||= connect({...config,TURSO_AUTH_TOKEN:tursoAuthToken}).catch((error)=>{storage=undefined;throw error;});
         const persistence = await storage;
         return await worker.fetch(req,{
           ...persistence,AUTH,
