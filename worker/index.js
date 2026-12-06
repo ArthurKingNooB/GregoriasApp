@@ -20,6 +20,27 @@ const DEMO_PRODUCTS = [
   ["demo-rayas", "rayas", "Rayas", "Rojo y celeste", "Rayas en rojo y celeste con borde rojo y lazos laterales.", 189000, "rayas", "set"],
 ];
 
+function demoProducts() {
+  return DEMO_PRODUCTS.map(([id,slug,name,color,description,price,photo,kind],index)=>{
+    const variants = {};
+    for (const piece of kind==="mix" ? ["top","bottom"] : ["set"]) {
+      for (const [size,stock] of [["S",2],["M",4],["L",index===1 ? 0 : 2]]) {
+        variants[piece + ":" + size] = stock;
+      }
+    }
+    const details = {description,color,fabric:"",care:"",sizeGuide:"",
+      images:[{url:"/assets/" + photo + ".jpg",alt:"Bikini de muestra " + name}]};
+    return {id,slug,name,price,kind,variants,status:"published",demo:true,featured:index<2,version:1,details};
+  });
+}
+
+export function sampleCatalog() {
+  const products = demoProducts().map(({details,variants,...product})=>({
+    ...product,...details,variants:Object.fromEntries(Object.entries(variants).map(([key,stock])=>[key,stock>0])),
+  }));
+  return {products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:""};
+}
+
 class ShopError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -66,14 +87,16 @@ async function body(req) {
   }
 }
 
-function isAdmin(req, env) {
+async function isAdmin(req, env) {
+  if (env.AUTH) return env.AUTH.authorized(req);
   const email = req.headers.get("oai-authenticated-user-email");
   return Boolean(req.headers.get("oai-authenticated-user-id") && email &&
     env.GREGORIAS_ADMIN_EMAIL && email.toLowerCase() === env.GREGORIAS_ADMIN_EMAIL.toLowerCase());
 }
 
 function live(env) {
-  return env.LIVE_CHECKOUT === "1" && Boolean(env.GREGORIAS_ADMIN_EMAIL && env.MERCADO_PAGO_ACCESS_TOKEN &&
+  const hasAdmin = env.AUTH ? env.AUTH.configured : Boolean(env.GREGORIAS_ADMIN_EMAIL);
+  return env.LIVE_CHECKOUT === "1" && Boolean(hasAdmin && env.MERCADO_PAGO_ACCESS_TOKEN &&
     env.MERCADO_PAGO_WEBHOOK_SECRET && /^https:\/\/[a-z0-9.-]+$/i.test(env.STORE_ORIGIN || ""));
 }
 
@@ -81,17 +104,14 @@ async function initialize(db) {
   if (await db.prepare("SELECT id FROM store_settings WHERE id = 1").first()) return;
   const now = Date.now();
   const mutations = [db.prepare("INSERT OR IGNORE INTO store_settings VALUES (1, ?)").bind(JSON.stringify(EMPTY_SETTINGS))];
-  for (const [index, [id, slug, name, color, description, price, photo, kind]] of DEMO_PRODUCTS.entries()) {
-    const details = { description, color, fabric:"", care:"", sizeGuide:"",
-      images:[{url:"/assets/" + photo + ".jpg",alt:"Bikini de muestra " + name}] };
+  for (const [index, product] of demoProducts().entries()) {
+    const {id,slug,name,kind,price,featured,variants,details} = product;
     mutations.push(db.prepare(
       "INSERT OR IGNORE INTO products (id,slug,name,details,kind,price,status,demo,featured,created_at) VALUES (?,?,?,?,?,?,'published',1,?,?)"
-    ).bind(id, slug, name, JSON.stringify(details), kind, price, index < 2 ? 1 : 0, now - index));
-    for (const piece of kind === "mix" ? ["top", "bottom"] : ["set"]) {
-      for (const [size, stock] of [["S",2],["M",4],["L",index === 1 ? 0 : 2]]) {
-        mutations.push(db.prepare("INSERT OR IGNORE INTO inventory (product_id,variant,available) VALUES (?,?,?)")
-          .bind(id, piece + ":" + size, stock));
-      }
+    ).bind(id, slug, name, JSON.stringify(details), kind, price, Number(featured), now - index));
+    for (const [variant,stock] of Object.entries(variants)) {
+      mutations.push(db.prepare("INSERT OR IGNORE INTO inventory (product_id,variant,available) VALUES (?,?,?)")
+        .bind(id, variant, stock));
     }
   }
   await db.batch(mutations);
@@ -245,7 +265,7 @@ async function upload(req, env) {
 
 async function media(req, env, key) {
   if (!UUID.test(key)) return new Response(null,{status:404});
-  if (!isAdmin(req,env)) {
+  if (!await isAdmin(req,env)) {
     const published = await env.DB.prepare(
       "SELECT 1 FROM products p JOIN json_each(p.details,'$.images') AS i " +
       "WHERE p.status='published' AND (p.demo=0 OR ?=0) AND json_extract(i.value,'$.url')=? LIMIT 1"
@@ -472,14 +492,18 @@ async function api(req,env,url) {
   if (method !== "GET" && ((origin && origin !== url.origin) || req.headers.get("sec-fetch-site") === "cross-site")) {
     throw new ShopError("La solicitud debe originarse en la tienda.",403);
   }
-  if (path.startsWith("/api/admin") && !isAdmin(req,env)) throw new ShopError("Ingresá con la cuenta de administración.",401);
+  if (method==="POST" && env.AUTH && path==="/api/session/login") return env.AUTH.respond("login",await body(req));
+  if (method==="POST" && env.AUTH && path==="/api/session/logout") return env.AUTH.respond("logout");
+  if (path.startsWith("/api/admin") && !await isAdmin(req,env)) {
+    return json({error:"Ingresá al panel de administración.",auth:env.AUTH ? "key" : "account"},401);
+  }
   await initialize(db);
   const real = live(env);
   if (path === "/api/shop" && method === "GET") {
     await expireDemos(db);
     const conf = await settings(db);
     return json({
-      products:await catalog(db,{real}), demo:!real, admin:isAdmin(req,env), sizes:SIZES,
+      products:await catalog(db,{real}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
       delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy,
     });
   }
@@ -496,7 +520,7 @@ async function api(req,env,url) {
     await expireDemos(db);
     const history = await db.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 100").all();
     const orders = history.results.map((o)=>({...o,number:o.receipt.slice(0,8).toUpperCase(),receipt:undefined,customer:JSON.parse(o.customer),delivery:JSON.parse(o.delivery),items:JSON.parse(o.items)}));
-    return json({products:await catalog(db,{admin:true}),orders,settings:await settings(db),demo:!real});
+    return json({products:await catalog(db,{admin:true}),orders,settings:await settings(db),demo:!real,auth:env.AUTH ? "key" : "account"});
   }
   if (path === "/api/admin/media" && method === "POST") return upload(req,env);
   if (path === "/api/admin/products" && method === "POST") return json(await saveProduct(db,await body(req),null),201);

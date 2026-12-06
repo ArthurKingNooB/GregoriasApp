@@ -2,10 +2,15 @@
   "name": "gregorias",
   "private": true,
   "type": "module",
-  "engines": { "node": ">=24" },
+  "engines": {
+    "node": "24.x"
+  },
   "scripts": {
     "start": "node scripts/preview.mjs",
     "build": "node scripts/build.mjs",
-    "test": "node --test scripts/shop.test.mjs"
+    "test": "node --test scripts/shop.test.mjs scripts/vercel.test.mjs"
+  },
+  "dependencies": {
+    "@libsql/client": "0.18.0"
   }
 }

@@ -50,7 +50,9 @@ function shopError(error) {
 
 async function load() {
   shop = await api("/api/shop");
-  document.getElementById("notice").hidden = !shop.demo;
+  const notice = document.getElementById("notice");
+  notice.hidden = !shop.demo;
+  if (shop.checkoutEnabled===false) notice.textContent = "Vista previa · Catálogo de muestra";
   if (section === "/") showGrid();
 }
 
@@ -185,7 +187,8 @@ function showBag(message="") {
   const rows=cartLines();
   const subtotal=rows.reduce((sum,r)=>sum+(r.p?.price||0)*r.item.quantity,0);
   const unavailable=rows.some((r)=>!r.available);
-  const next = drawerStep==="checkout" && rows.length && !unavailable;
+  const canCheckout = shop?.checkoutEnabled!==false;
+  const next = drawerStep==="checkout" && canCheckout && rows.length && !unavailable;
   bag.innerHTML = '<div class="drawer-head"><h2 id="drawer-title">' + (next ? "Tu pedido" : "Tu carrito") + '</h2>' +
     '<button type="button" class="close-button" data-action="close" aria-label="Cerrar carrito">×</button></div>' +
     (next ? checkoutForm(rows,subtotal,message) : '<div class="drawer-content">' +
@@ -193,7 +196,8 @@ function showBag(message="") {
       (rows.length ? orderItems(rows) : '<p class="muted">Tu carrito está vacío.</p><a class="btn" href="/#coleccion">Ver bikinis</a>') +
       '</div>' + (rows.length ? '<div class="drawer-foot"><div class="total"><span>Subtotal</span><strong>' + e(price(subtotal)) +
       '</strong></div><p class="small muted">Precios en UYU. La entrega se calcula al continuar.</p>' +
-      '<button type="button" data-action="checkout" class="btn"' + (unavailable?" disabled":"") + '>Continuar al pedido</button></div>' : ""));
+      (canCheckout ? '<button type="button" data-action="checkout" class="btn"' + (unavailable?" disabled":"") + '>Continuar al pedido</button>' :
+        '<p class="small muted">Los pedidos se habilitan al terminar de configurar la tienda.</p>') + '</div>' : ""));
   if (!bag.open) bag.showModal();
 }
 

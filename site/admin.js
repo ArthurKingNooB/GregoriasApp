@@ -152,8 +152,33 @@ export async function mountAdmin(root,notify) {
   }
 
   try {await refresh();} catch (error) {
+    if (error.status===503) {
+      root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1><p>' +
+        e(error.message) + '</p><a class="btn" href="/">Volver a la tienda</a></div>';
+      return;
+    }
     if (error.status!==401) throw error;
-    root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1><p>Ingresá con la cuenta habilitada para administrar la tienda.</p><a class="btn" target="_top" href="/signin-with-chatgpt?return_to=%2Fadmin">Ingresar al panel</a></div>';
+    const login = error.auth==="key"
+      ? '<form id="admin-login" class="admin-login"><label class="field">Clave de administración' +
+        '<input name="key" type="password" autocomplete="current-password" maxlength="43" required></label>' +
+        '<p class="form-error" role="alert"></p><button class="btn" type="submit">Ingresar al panel</button></form>'
+      : '<p>Ingresá con la cuenta habilitada para administrar la tienda.</p><a class="btn" target="_top" href="/signin-with-chatgpt?return_to=%2Fadmin">Ingresar al panel</a>';
+    root.innerHTML='<div class="shell compact-page login"><p class="eyebrow">Gregorias</p><h1>Panel de administración</h1>' + login + '</div>';
+    const form = root.querySelector("#admin-login");
+    if (form) form.onsubmit=async(event)=>{
+      event.preventDefault();
+      const button=form.querySelector("button");
+      const errorBox=form.querySelector(".form-error");
+      errorBox.textContent="";
+      button.disabled=true;
+      try {
+        await write("/api/session/login",{key:form.elements.key.value.trim()});
+        location.reload();
+      } catch (loginError) {
+        errorBox.textContent=loginError.message;
+        button.disabled=false;
+      }
+    };
     return;
   }
 
@@ -165,7 +190,9 @@ export async function mountAdmin(root,notify) {
         (tab==="products"?'<button class="btn" type="button" data-admin="new">Nuevo producto</button>':"") +
         '</div><nav class="admin-nav" aria-label="Panel">' + [["products","Productos"],["orders","Pedidos"],["settings","Configuración"]].map(([key,name])=>
           '<button type="button" data-admin="' + key + '" class="plain" aria-current="' + (tab===key?"page":"false") + '">' + name + '</button>'
-        ).join("") + '<a href="/signout-with-chatgpt?return_to=%2F" target="_top">Cerrar sesión</a></nav>' +
+        ).join("") + (data.auth==="key" ?
+          '<button type="button" class="plain admin-logout" data-admin="logout">Cerrar sesión</button>' :
+          '<a href="/signout-with-chatgpt?return_to=%2F" target="_top">Cerrar sesión</a>') + '</nav>' +
         (data.demo ? '<p class="admin-note">Modo de prueba. Las publicaciones que crees se guardan y los pedidos se simulan sin cobro.</p>' : "") +
         ({products:()=>productRows(data.products),orders:()=>orderRows(data.orders),settings:()=>settingsMarkup(data.settings)}[tab]()) + '</div>';
     }
@@ -254,6 +281,13 @@ export async function mountAdmin(root,notify) {
     const control=event.target.closest("[data-admin]");
     if (!control) return;
     const action=control.dataset.admin;
+    if (action==="logout") {
+      control.disabled=true;
+      void write("/api/session/logout",{}).then(()=>location.assign("/")).catch((error)=>{
+        notify(error.message);
+        control.disabled=false;
+      });
+    }
     if (["products","orders","settings"].includes(action)) {tab=action;editor=undefined;render(true);}
     if (action==="new" || action==="edit") {
       const product=action==="new" ? defaultProduct : data.products.find((p)=>p.id===control.dataset.id);
