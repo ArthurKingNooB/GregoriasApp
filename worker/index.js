@@ -2,7 +2,7 @@ const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
 const FIT_SIZES = ["S", "M", "L"];
 const MEASUREMENT = /^([0-9]{1,3}(?:[.,][0-9]{1,2})?)(?:\s*[-–—]\s*([0-9]{1,3}(?:[.,][0-9]{1,2})?))?$/;
 const PRODUCT_STATUS = ["draft", "published", "archived"];
-const IMAGE = /^\/(?:assets\/[a-z0-9-]+\.jpg|media\/[a-f0-9-]{36})$/;
+const IMAGE = /^\/(?:assets\/[a-z0-9-]+\.(?:jpg|png)|media\/[a-f0-9-]{36})$/;
 const UUID = /^[a-f0-9-]{36}$/;
 const RECEIPT = /^[a-f0-9]{32}$/;
 const MAX_PRICE = 999999900;
@@ -19,15 +19,19 @@ const EMPTY_SETTINGS = {
   pickup:{ enabled:false, info:"" },
   shipping:{ enabled:false, info:"", price:0 },
 };
+const BLACK_SAMPLE_ID = "demo-negra";
+const BLACK_SAMPLE_SLUG = "negra";
 const DEMO_PRODUCTS = [
-  ["demo-mimosa", "mimosa", "Mimosa", "Amarillo manteca y chocolate", "Lunares chocolate sobre amarillo pastel, con lazos ajustables.", 189000, "mimosa", "mix"],
-  ["demo-safira", "safira", "Safira", "Leopardo y bronce", "Animal print con brillo de lentejuelas y terminaciones chocolate.", 219000, "safira", "set"],
-  ["demo-verde", "verde-lima", "Verde Lima", "Verde y lima", "Verde profundo, vivo lima y un top triángulo ajustable.", 179000, "verde", "set"],
-  ["demo-rayas", "rayas", "Rayas", "Rojo y celeste", "Rayas en rojo y celeste con borde rojo y lazos laterales.", 189000, "rayas", "set"],
+  ["demo-mimosa", "mimosa", "Mimosa", "Amarillo manteca y chocolate", "Lunares chocolate sobre amarillo pastel, con lazos ajustables.", 189000, [["mimosa.jpg"]], "mix"],
+  ["demo-safira", "safira", "Safira", "Leopardo y bronce", "Animal print con brillo de lentejuelas y terminaciones chocolate.", 219000, [["safira.jpg"]], "set"],
+  [BLACK_SAMPLE_ID, BLACK_SAMPLE_SLUG, "Negra", "Negro", "Dos estilos de referencia en negro, uno con tiras cruzadas y otro con lazos.", 189000,
+    [["negra-cruzada.png","Bikini negro con tiras cruzadas"],["negra-lazos.png","Bikini negro de triángulo con lazos"]], "set"],
+  ["demo-verde", "verde-lima", "Verde Lima", "Verde y lima", "Verde profundo, vivo lima y un top triángulo ajustable.", 179000, [["verde.jpg"]], "set"],
+  ["demo-rayas", "rayas", "Rayas", "Rojo y celeste", "Rayas en rojo y celeste con borde rojo y lazos laterales.", 189000, [["rayas.jpg"]], "set"],
 ];
 
 function demoProducts() {
-  return DEMO_PRODUCTS.map(([id,slug,name,color,description,price,photo,kind],index)=>{
+  return DEMO_PRODUCTS.map(([id,slug,name,color,description,price,photos,kind],index)=>{
     const variants = {};
     for (const piece of kind==="mix" ? ["top","bottom"] : ["set"]) {
       for (const [size,stock] of [["S",2],["M",4],["L",index===1 ? 0 : 2]]) {
@@ -35,7 +39,7 @@ function demoProducts() {
       }
     }
     const details = {description,color,fabric:"",care:"",sizeGuide:"",
-      images:[{url:"/assets/" + photo + ".jpg",alt:"Bikini de muestra " + name}]};
+      images:photos.map(([file,alt])=>({url:"/assets/" + file,alt:alt || "Bikini de muestra " + name}))};
     return {id,slug,name,price,kind,variants,status:"published",demo:true,featured:index<2,version:1,details};
   });
 }
@@ -120,17 +124,23 @@ function live(env) {
 }
 
 async function initialize(db) {
-  if (await db.prepare("SELECT id FROM store_settings WHERE id = 1").first()) return;
+  const {configured,blackSample} = await db.prepare(
+    "SELECT EXISTS(SELECT 1 FROM store_settings WHERE id=1) AS configured, " +
+    "EXISTS(SELECT 1 FROM products WHERE id=? OR slug=?) AS blackSample"
+  ).bind(BLACK_SAMPLE_ID,BLACK_SAMPLE_SLUG).first();
+  if (configured && blackSample) return;
   const now = Date.now();
-  const mutations = [db.prepare("INSERT OR IGNORE INTO store_settings VALUES (1, ?)").bind(JSON.stringify(EMPTY_SETTINGS))];
+  const mutations = [];
+  if (!configured) mutations.push(db.prepare("INSERT OR IGNORE INTO store_settings VALUES (1, ?)").bind(JSON.stringify(EMPTY_SETTINGS)));
   for (const [index, product] of demoProducts().entries()) {
+    if (configured && product.id!==BLACK_SAMPLE_ID) continue;
     const {id,slug,name,kind,price,featured,variants,details} = product;
     mutations.push(db.prepare(
       "INSERT OR IGNORE INTO products (id,slug,name,details,kind,price,status,demo,featured,created_at) VALUES (?,?,?,?,?,?,'published',1,?,?)"
     ).bind(id, slug, name, JSON.stringify(details), kind, price, Number(featured), now - index));
     for (const [variant,stock] of Object.entries(variants)) {
-      mutations.push(db.prepare("INSERT OR IGNORE INTO inventory (product_id,variant,available) VALUES (?,?,?)")
-        .bind(id, variant, stock));
+      mutations.push(db.prepare("INSERT OR IGNORE INTO inventory (product_id,variant,available) " +
+        "SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM products WHERE id=?)").bind(id, variant, stock, id));
     }
   }
   await db.batch(mutations);

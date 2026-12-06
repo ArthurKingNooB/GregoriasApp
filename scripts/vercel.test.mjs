@@ -28,6 +28,9 @@ test("Vercel sirve el catálogo y permite armar un pedido por WhatsApp sin base 
   assert.equal(response.status,200);
   const catalog = await response.json();
   assert.equal(catalog.products[0].name,"Mimosa");
+  const blackSample = catalog.products.find((product)=>product.slug==="negra");
+  assert.equal(blackSample.demo,true);
+  assert.deepEqual(blackSample.images.map((photo)=>photo.url),["/assets/negra-cruzada.png","/assets/negra-lazos.png"]);
   assert.equal(catalog.checkoutEnabled,false);
   assert.equal(catalog.whatsapp,"59892420997");
   const p = catalog.products[0];
@@ -52,6 +55,38 @@ test("el banner toma las fotos de los modelos propios destacados y conserva la f
   ]);
   assert.deepEqual(picks.map((pick)=>pick.href),["#coleccion","/producto/arena"]);
   assert.equal(picks[1].photo.url,"/media/arena");
+});
+
+test("un catálogo existente recibe la ficha Negra sin modificar sus publicaciones",async(t)=>{
+  const client = createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const storage = await storageFromClient(client);
+  await client.execute({
+    sql:"INSERT INTO store_settings VALUES (1,?)",
+    args:[JSON.stringify({showSampleProducts:true,whatsapp:"59899123456"})],
+  });
+  await client.execute({
+    sql:"INSERT INTO products (id,slug,name,details,kind,price,status,created_at) VALUES (?,?,?,?,?,?,?,?)",
+    args:["bikini-propia","bikini-propia","Bikini propia",JSON.stringify({images:[{url:"/assets/verde.jpg"}]}),
+      "set",250000,"published",Date.now()],
+  });
+
+  const config = {TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured"};
+  const handler = createHandler(config,async()=>storage);
+  const response = await request(handler,"/api/shop");
+  assert.equal(response.status,200);
+  const shop = await response.json();
+  assert.equal(shop.whatsapp,"59899123456");
+  const own = shop.products.find((product)=>product.id==="bikini-propia");
+  assert.equal(own.price,250000);
+  assert.equal(own.demo,false);
+  const blackSample = shop.products.find((product)=>product.slug==="negra");
+  assert.equal(blackSample.demo,true);
+  assert.equal(blackSample.images.length,2);
+  assert.deepEqual(blackSample.variants,{"set:S":true,"set:M":true,"set:L":true});
+
+  const reread = await (await request(handler,"/api/shop")).json();
+  assert.equal(reread.products.filter((product)=>product.slug==="negra").length,1);
 });
 
 test("la función de Vercel guarda una publicación con foto y procesa un pedido de prueba",async(t)=>{

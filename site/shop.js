@@ -1,6 +1,6 @@
 import {api,write,e,price,image,sizes,labelPayment,labelDelivery} from "/shared.js";
 import {bannerMarkup,mountBanner} from "/banner.js";
-import {openPhotoZoom} from "/photo-zoom.js";
+import {mountPhotoZoom} from "/photo-zoom.js";
 import {whatsappLink,whatsappOrder} from "/ordering.js";
 import {photoViews,shippingPolicyMarkup,sizeGuideMarkup} from "/product-info.js";
 
@@ -134,8 +134,9 @@ function photoName(product,photo) {
 
 function galleryMarkup(product) {
   const photo = product.images[mediaIndex] || product.images[0];
-  const zoom = photo ? '<button type="button" class="detail-zoom" data-action="zoom" aria-label="Ampliar foto de ' +
-    e(photoName(product,photo)) + '">' + image(photo,photoName(product,photo)) + '<span aria-hidden="true">Ampliar foto</span></button>' : "";
+  const zoom = photo ? '<button type="button" class="detail-zoom" aria-pressed="false" aria-label="Ampliar foto de ' +
+    e(photoName(product,photo)) + '">' + image(photo,photoName(product,photo)) +
+    '<span class="zoom-hint" aria-hidden="true"><span class="zoom-icon"></span><span class="zoom-touch">Tocá para acercar</span></span></button>' : "";
   const thumbs = product.images.length > 1 ? '<div class="thumbs" aria-label="Fotos de ' + e(product.name) + '">' + product.images.map((pic,i)=>{
     const label = photoViews[pic.view] || (i===0 ? "Portada" : "Foto " + (i+1));
     return '<button type="button" data-action="photo" data-index="' + i + '" aria-pressed="' + (i===mediaIndex) +
@@ -143,6 +144,11 @@ function galleryMarkup(product) {
       image(pic,photoName(product,pic)) + '</span><span class="thumb-caption">' + label + '</span></button>';
   }).join("") + '</div>' : "";
   return zoom ? '<div class="detail-photo">' + zoom + '</div>' + thumbs : "";
+}
+
+function renderGallery(gallery,product) {
+  gallery.innerHTML=galleryMarkup(product);
+  mountPhotoZoom(gallery.querySelector(".detail-zoom"));
 }
 
 function detail(slug) {
@@ -164,8 +170,8 @@ function detail(slug) {
   const facts = [["Color",p.color],["Material",p.fabric],["Cuidados",p.care]].filter(([,value])=>value);
   const related=shop.products.filter((model)=>model.id!==p.id && isAvailable(model)).slice(0,3);
   root.innerHTML = '<div class="shell detail-wrap"><nav class="breadcrumb" aria-label="Ruta"><a href="/#coleccion">Colección</a><span aria-hidden="true">/</span><span>' +
-    e(p.name) + '</span></nav><div class="detail"><div class="gallery" data-product-photos>' + galleryMarkup(p) +
-    '</div><section class="detail-copy"><h1>' + e(p.name) + '</h1><p class="detail-price">' +
+    e(p.name) + '</span></nav><div class="detail"><div class="gallery" data-product-photos></div>' +
+    '<section class="detail-copy"><h1>' + e(p.name) + '</h1><p class="detail-price">' +
     e(price(p.price)) + ' <span>UYU</span></p>' +
     (p.demo ? '<p class="small muted">Modelo y precio de muestra</p>' : "") +
     (available ? '<a class="mobile-size-link btn secondary" href="#talles" data-action="choose-size">Elegir talle</a>' : "") +
@@ -178,6 +184,7 @@ function detail(slug) {
     '<button type="button" class="text-button" data-action="policy">Envíos y cambios</button></section></div>' +
     (related.length ? '<section class="related" aria-labelledby="related-title"><h2 id="related-title">Más de la colección</h2><div class="product-grid">' +
     related.map((model)=>productCard(model,!p.demo)).join("") + '</div></section>' : "") + '</div>';
+  renderGallery(root.querySelector("[data-product-photos]"),p);
 }
 
 function setSize(button) {
@@ -446,10 +453,6 @@ document.addEventListener("click",(event)=>{
     picker.scrollIntoView({block:"start"});
   }
   if (action==="size") setSize(button);
-  if (action==="zoom" && current) {
-    const photo = current.images[mediaIndex] || current.images[0];
-    openPhotoZoom(photo,photoName(current,photo),button);
-  }
   if (action==="clear-filters") {
     search="";
     filter="";
@@ -461,7 +464,7 @@ document.addEventListener("click",(event)=>{
   if (action==="photo" && current) {
     mediaIndex=Number(button.dataset.index);
     const gallery=button.closest("[data-product-photos]");
-    gallery.innerHTML=galleryMarkup(current);
+    renderGallery(gallery,current);
     gallery.querySelector('[data-action="photo"][data-index="' + mediaIndex + '"]')?.focus({preventScroll:true});
   }
   if (action==="add") addItem();
