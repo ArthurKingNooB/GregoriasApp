@@ -1,4 +1,5 @@
 import {cartLineLimit,lineQuantityLimit,lineKey,summarizeCart,variantLabel} from "../site/inventory.js";
+import {ShopError,sqlStore} from "./sql-store.js";
 
 const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
 const FIT_SIZES = ["S", "M", "L"];
@@ -68,14 +69,6 @@ export function sampleCatalog(hostedWhatsApp) {
   };
 }
 
-class ShopError extends Error {
-  constructor(message, status = 400, code) {
-    super(message);
-    this.status = status;
-    this.code = code;
-  }
-}
-
 function json(data, status = 200) {
   return Response.json(data, {status, headers:{"Cache-Control":"no-store","X-Content-Type-Options":"nosniff"}});
 }
@@ -128,68 +121,12 @@ function live(env) {
     env.MERCADO_PAGO_WEBHOOK_SECRET && /^https:\/\/[a-z0-9.-]+$/i.test(env.STORE_ORIGIN || ""));
 }
 
-async function initialize(db) {
-  const {configured,blackSample} = await db.prepare(
-    "SELECT EXISTS(SELECT 1 FROM store_settings WHERE id=1) AS configured, " +
-    "EXISTS(SELECT 1 FROM products WHERE id=? OR slug=?) AS blackSample"
-  ).bind(BLACK_SAMPLE_ID,BLACK_SAMPLE_SLUG).first();
-  if (configured && blackSample) return;
-  const now = Date.now();
-  const mutations = [];
-  if (!configured) mutations.push(db.prepare("INSERT OR IGNORE INTO store_settings VALUES (1, ?)").bind(JSON.stringify(EMPTY_SETTINGS)));
-  for (const [index, product] of demoProducts().entries()) {
-    if (configured && product.id!==BLACK_SAMPLE_ID) continue;
-    const {id,slug,name,kind,price,featured,variants,details} = product;
-    mutations.push(db.prepare(
-      "INSERT OR IGNORE INTO products (id,slug,name,details,kind,price,status,demo,featured,created_at) VALUES (?,?,?,?,?,?,'published',1,?,?)"
-    ).bind(id, slug, name, JSON.stringify(details), kind, price, Number(featured), now - index));
-    for (const [variant,stock] of Object.entries(variants)) {
-      mutations.push(db.prepare("INSERT OR IGNORE INTO inventory (product_id,variant,available) " +
-        "SELECT ?,?,? WHERE EXISTS(SELECT 1 FROM products WHERE id=?)").bind(id, variant, stock, id));
-    }
-  }
-  await db.batch(mutations);
-}
-
-async function settings(db) {
-  const row = await db.prepare("SELECT config FROM store_settings WHERE id = 1").first();
-  return JSON.parse(row.config);
-}
-
 function methodsFor(conf, real) {
   if (!real) return DEMO_METHODS;
   return [
     conf.pickup.enabled && {id:"pickup",name:"Retiro en Maldonado",info:conf.pickup.info,price:0,address:false},
     conf.shipping.enabled && {id:"shipping",name:"Envío",info:conf.shipping.info,price:conf.shipping.price,address:true},
   ].filter(Boolean);
-}
-
-async function catalog(db, {admin = false, hideSamples = false, slug = ""} = {}) {
-  const [products, variants] = await db.batch([
-    db.prepare(
-      "SELECT * FROM products WHERE (? = 1 OR (status = 'published' AND (? = 0 OR demo = 0))) " +
-      "AND (? = '' OR slug = ?) ORDER BY featured DESC, created_at DESC"
-    ).bind(Number(admin), Number(hideSamples), slug, slug),
-    db.prepare(
-      "SELECT i.* FROM inventory i JOIN products p ON p.id = i.product_id " +
-      "WHERE i.enabled = 1 AND (? = 1 OR (p.status = 'published' AND (? = 0 OR p.demo = 0))) AND (? = '' OR p.slug = ?)"
-    ).bind(Number(admin), Number(hideSamples), slug, slug),
-  ]);
-  const variantsByProduct = new Map();
-  for (const row of variants.results) {
-    if (!variantsByProduct.has(row.product_id)) variantsByProduct.set(row.product_id, {});
-    variantsByProduct.get(row.product_id)[row.variant] = row.available;
-  }
-  return products.results.map((row) => {
-    const v = variantsByProduct.get(row.id) || {};
-    const variants = Object.fromEntries(Object.entries(v).map(([key,count])=>[key,admin ? count : count > 0]));
-    return {
-      id:row.id, slug:row.slug, name:row.name, price:row.price, kind:row.kind, status:row.status,
-      demo:Boolean(row.demo), featured:Boolean(row.featured), version:row.version, variants,
-      ...(!admin && {stock:v}),
-      ...JSON.parse(row.details),
-    };
-  });
 }
 
 function sizeMeasurements(input) {
@@ -253,66 +190,23 @@ function editProduct(input, old) {
   return {name,price,status,kind,details,variants,demo:old?.demo && input.demo !== false ? 1 : 0,featured:input.featured === true ? 1 : 0};
 }
 
-async function saveProduct(db, input, id) {
-  const old = id && await db.prepare("SELECT * FROM products WHERE id = ?").bind(id).first();
+async function saveProduct(store, input, id) {
+  const old = id && await store.findProduct(id);
   if (id && !old) throw new ShopError("Ese producto no existe.",404);
+  if (old && old.version!==input.version) throw new ShopError("Este producto cambió. Volvé a abrirlo para ver el precio y el stock actuales.",409);
   const product = editProduct(input, old);
   const productId = old?.id || crypto.randomUUID();
   const slugBase = product.name.toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g,"-").replace(/^-|-$/g,"").slice(0,58) || "bikini";
   const slug = old?.slug || slugBase + "-" + productId.slice(0,8);
-  const details = JSON.stringify(product.details);
-  const statements = [];
-  if (old) {
-    if (old.version !== input.version) throw new ShopError("Este producto cambió. Volvé a abrirlo para ver el precio y el stock actuales.",409);
-    statements.push(db.prepare(
-      "UPDATE products SET name=?,details=?,kind=?,price=?,status=?,demo=?,featured=?,version=CASE WHEN version=? THEN version+1 ELSE 0 END WHERE id=?"
-    ).bind(product.name,details,product.kind,product.price,product.status,product.demo,product.featured,input.version,productId));
-    statements.push(db.prepare("UPDATE inventory SET enabled = 0 WHERE product_id = ?").bind(productId));
-  } else {
-    statements.push(db.prepare(
-      "INSERT INTO products (id,slug,name,details,kind,price,status,demo,featured,created_at) VALUES (?,?,?,?,?,?,?,?,?,?)"
-    ).bind(productId,slug,product.name,details,product.kind,product.price,product.status,product.demo,product.featured,Date.now()));
-  }
-  for (const [key,stock] of product.variants) {
-    statements.push(db.prepare(
-      "INSERT INTO inventory (product_id,variant,available,enabled) VALUES (?,?,?,1) " +
-      "ON CONFLICT(product_id,variant) DO UPDATE SET available=excluded.available,enabled=1"
-    ).bind(productId,key,stock));
-  }
-  try {
-    await db.batch(statements);
-  } catch (error) {
-    if (String(error).includes("version > 0")) throw new ShopError("El stock cambió mientras editabas. Volvé a abrir el producto.",409);
-    throw error;
-  }
-  return (await catalog(db,{admin:true,slug}))[0];
+  return store.putProduct({...product,id:productId,slug},old?.version);
 }
 
-async function saveStock(db, input, id) {
-  const old = await db.prepare("SELECT slug,version FROM products WHERE id=?").bind(id).first();
-  if (!old) throw new ShopError("Ese producto no existe.",404);
-  if (old.version !== input.version) throw new ShopError("El stock cambió. Cargá los saldos actuales antes de guardar.",409);
+async function saveStock(store, input, id) {
   if (!input.changes || typeof input.changes !== "object" || Array.isArray(input.changes)) {
     throw new ShopError("Revisá las cantidades.");
   }
-  const {results} = await db.prepare("SELECT variant FROM inventory WHERE product_id=? AND enabled=1").bind(id).all();
-  const offered = new Set(results.map(({variant})=>variant));
-  const changes = Object.entries(input.changes);
-  if (!changes.length || changes.some(([variant])=>!offered.has(variant))) throw new ShopError("Revisá los talles ofrecidos.");
-  const statements = [db.prepare(
-    "UPDATE products SET version=CASE WHEN version=? THEN version+1 ELSE 0 END WHERE id=?"
-  ).bind(input.version,id)];
-  for (const [variant,count] of changes) {
-    statements.push(db.prepare("UPDATE inventory SET available=? WHERE product_id=? AND variant=? AND enabled=1")
-      .bind(integer(count,0,100000,"el stock"),id,variant));
-  }
-  try {
-    await db.batch(statements);
-  } catch (error) {
-    if (String(error).includes("version > 0")) throw new ShopError("El stock cambió. Cargá los saldos actuales antes de guardar.",409);
-    throw error;
-  }
-  return (await catalog(db,{admin:true,slug:old.slug}))[0];
+  const changes=Object.entries(input.changes).map(([variant,count])=>[variant,integer(count,0,100000,"el stock")]);
+  return store.putStock(id,input.version,changes);
 }
 
 async function upload(req, env) {
@@ -354,25 +248,13 @@ async function upload(req, env) {
 
 async function media(req, env, key) {
   if (!UUID.test(key)) return new Response(null,{status:404});
-  if (!await isAdmin(req,env)) {
-    const published = await env.DB.prepare(
-      "SELECT 1 FROM products p JOIN json_each(p.details,'$.images') AS i " +
-      "WHERE p.status='published' AND (p.demo=0 OR (?=0 AND COALESCE(" +
-      "(SELECT json_extract(config,'$.showSampleProducts') FROM store_settings WHERE id=1),1)=1)) " +
-      "AND json_extract(i.value,'$.url')=? LIMIT 1"
-    ).bind(Number(live(env)),"/media/" + key).first();
-    if (!published) return new Response(null,{status:404});
-  }
+  if (!await isAdmin(req,env) && !await env.STORE.isPublicPhoto(key,live(env))) return new Response(null,{status:404});
   const object = await env.MEDIA.get(key);
   if (!object) return new Response(null,{status:404});
   return new Response(object.body,{headers:{
     "Content-Type":object.httpMetadata?.contentType || "application/octet-stream",
     "Cache-Control":"private, no-cache","X-Content-Type-Options":"nosniff",
   }});
-}
-
-async function expireDemos(db) {
-  await db.prepare("UPDATE orders SET payment='canceled' WHERE mode='demo' AND payment='pending' AND expires_at <= ?").bind(Date.now()).run();
 }
 
 function customerFor(input, delivery, real) {
@@ -426,36 +308,32 @@ function checkedCart(selections, products, checkPrice = true) {
 
 async function checkout(req, env, conf) {
   const input = await body(req);
-  const db = env.DB;
+  const store = env.STORE;
   const real = live(env);
   const mode = real ? "live" : "demo";
   const id = input.requestId;
   if (typeof id !== "string" || !UUID.test(id)) throw new ShopError("Volvé a iniciar el pedido.");
-  const existing = await db.prepare("SELECT receipt,mode FROM orders WHERE id=?").bind(id).first();
+  const existing = await store.findOrder(id);
   if (existing) return json({receipt:existing.receipt});
   if (real && (!conf.contact || !conf.policy)) throw new ShopError("El pago está en preparación.",503);
 
   const delivery = methodsFor(conf,real).find((method) => method.id === input.delivery);
   if (!delivery) throw new ShopError("Elegí cómo querés recibir el pedido.");
   const customer = customerFor(input.customer,delivery,real);
-  const products = await catalog(db,{hideSamples:real || conf.showSampleProducts===false});
+  const products = await store.listProducts({hideSamples:real || conf.showSampleProducts===false});
   const {items,subtotal,stock} = checkedCart(requestLines(input.items),products);
   const receipt = crypto.randomUUID().replaceAll("-","");
   const expires = Date.now() + (real ? 30 : 10) * 60000;
   const order = {id,receipt,mode,items,customer,total:subtotal+delivery.price,delivery};
   if (input.seenTotal !== undefined && input.seenTotal !== order.total) throw new ShopError("Cambió el costo de entrega. Revisá el total antes de continuar.",409);
   const payment = real || input.outcome === "pending" || input.outcome === "canceled" ? "pending" : "paid";
-  const batch = [db.prepare(
-    "INSERT INTO orders (id,receipt,created_at,expires_at,mode,payment,total,customer,delivery,items) VALUES (?,?,?,?,?,?,?,?,?,?)"
-  ).bind(id,receipt,Date.now(),expires,mode,payment,order.total,JSON.stringify(customer),JSON.stringify(delivery),JSON.stringify(items))];
-  for (const {id:productId,variant,quantity} of stock) {
-    batch.push(db.prepare("INSERT INTO order_inventory VALUES (?,?,?,?)").bind(id,productId,variant,quantity));
-  }
-  if (!real && input.outcome === "canceled") batch.push(db.prepare("UPDATE orders SET payment='canceled' WHERE id=?").bind(id));
   try {
-    await db.batch(batch);
+    await store.insertOrder({
+      id,receipt,created_at:Date.now(),expires_at:expires,mode,payment,total:order.total,
+      customer:JSON.stringify(customer),delivery:JSON.stringify(delivery),items:JSON.stringify(items),
+    },stock,!real && input.outcome==="canceled");
   } catch (error) {
-    const retry = await db.prepare("SELECT receipt FROM orders WHERE id = ?").bind(id).first();
+    const retry = await store.findOrder(id);
     if (retry) return json({receipt:retry.receipt});
     if (/constraint|catalog_changed/i.test(String(error))) throw new ShopError("Cambió el stock o el precio. Revisá el carrito para continuar.",409);
     throw error;
@@ -466,7 +344,7 @@ async function checkout(req, env, conf) {
     return json({receipt,payUrl},201);
   } catch (error) {
     if (error instanceof ShopError && error.status === 422) {
-      await db.prepare("UPDATE orders SET payment='canceled' WHERE id=? AND payment='pending'").bind(id).run();
+      await store.cancelOrder(id);
     }
     return json({receipt},201);
   }
@@ -489,10 +367,10 @@ async function prepareWhatsApp(req, env, conf) {
   if (typeof requestId !== "string" || !UUID.test(requestId)) throw new ShopError("Volvé a preparar el pedido.");
   const selections = requestLines(items);
   const request = JSON.stringify([...selections].sort((a,b)=>lineKey(a).localeCompare(lineKey(b)) || a.quantity-b.quantity || a.price-b.price));
-  const db = env.DB;
-  const getOrder = ()=>db.prepare("SELECT * FROM whatsapp_orders WHERE id=?").bind(requestId).first();
+  const store = env.STORE;
+  const getOrder = ()=>store.findWhatsApp(requestId);
   const result = (row,status)=>json({...whatsappOrderView(row),whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP)},status);
-  const getProducts = ()=>catalog(db,{hideSamples:live(env) || conf.showSampleProducts===false});
+  const getProducts = ()=>store.listProducts({hideSamples:live(env) || conf.showSampleProducts===false});
   const reuse = async (row)=>{
     if (row.request_items!==request) throw new ShopError("Cambió el carrito. Volvé a preparar el pedido.",409,"order_closed");
     if (row.status!=="pending" || row.expires_at<=Date.now()) {
@@ -507,10 +385,10 @@ async function prepareWhatsApp(req, env, conf) {
   const createdAt = Date.now();
   for (let attempt=0; attempt<3; attempt++) {
     try {
-      await db.prepare(
-        "INSERT INTO whatsapp_orders (id,reference,created_at,expires_at,total,request_items,items,stock) VALUES (?,?,?,?,?,?,?,?)"
-      ).bind(requestId,orderReference(),createdAt,createdAt+WHATSAPP_LIFETIME,cart.subtotal,request,
-        JSON.stringify(cart.items),JSON.stringify(cart.stock)).run();
+      await store.insertWhatsApp({
+        id:requestId,reference:orderReference(),created_at:createdAt,expires_at:createdAt+WHATSAPP_LIFETIME,
+        total:cart.subtotal,request_items:request,items:JSON.stringify(cart.items),stock:JSON.stringify(cart.stock),
+      });
       return result(await getOrder(),201);
     } catch (error) {
       const retry = await getOrder();
@@ -522,29 +400,26 @@ async function prepareWhatsApp(req, env, conf) {
   throw new ShopError("No se pudo generar la referencia. Probá de nuevo.",503);
 }
 
-async function listWhatsApp(db, reference) {
+async function listWhatsApp(store, reference) {
   const ref = (reference || "").trim().toUpperCase();
   if (ref && !WHATSAPP_REFERENCE.test(ref)) return [];
-  const {results} = ref
-    ? await db.prepare("SELECT * FROM whatsapp_orders WHERE reference=?").bind(ref).all()
-    : await db.prepare("SELECT * FROM whatsapp_orders ORDER BY created_at DESC LIMIT 100").all();
-  return results.map(whatsappOrderView);
+  return (await store.listWhatsApp(ref)).map(whatsappOrderView);
 }
 
 async function updateWhatsApp(req, env, id) {
   const {action} = await body(req);
   if (action!=="confirm" && action!=="cancel") throw new ShopError("Elegí qué hacer con el pedido.");
-  const db = env.DB;
-  const getOrder = ()=>db.prepare("SELECT * FROM whatsapp_orders WHERE id=?").bind(id).first();
+  const store = env.STORE;
+  const getOrder = ()=>store.findWhatsApp(id);
   const row = await getOrder();
   if (!row) throw new ShopError("Ese pedido no existe.",404);
   const status = action==="confirm" ? "confirmed" : "canceled";
   if (row.status===status) return json(whatsappOrderView(row));
   if (whatsappOrderView(row).status!=="pending") throw new ShopError("Ese pedido ya se cerró o venció.",409);
   if (action==="confirm") {
-    const conf = await settings(db);
+    const conf = await store.getSettings();
     try {
-      checkedCart(JSON.parse(row.request_items),await catalog(db,{hideSamples:live(env) || conf.showSampleProducts===false}),false);
+      checkedCart(JSON.parse(row.request_items),await store.listProducts({hideSamples:live(env) || conf.showSampleProducts===false}),false);
     } catch (error) {
       const concurrent = await getOrder();
       if (concurrent.status===status) return json(whatsappOrderView(concurrent));
@@ -553,9 +428,7 @@ async function updateWhatsApp(req, env, id) {
   }
   const at = Date.now();
   try {
-    await db.prepare(
-      "UPDATE whatsapp_orders SET status=?,confirmed_at=? WHERE id=? AND status='pending' AND expires_at>?"
-    ).bind(status,action==="confirm" ? at : null,id,at).run();
+    await store.transitionWhatsApp(id,status,at);
   } catch (error) {
     if (String(error).includes("whatsapp_stock_changed")) throw new ShopError("El stock cambió. Revisá las cantidades antes de confirmar.",409);
     throw error;
@@ -619,58 +492,45 @@ async function webhook(req,env,url) {
   const key = await crypto.subtle.importKey("raw",encoder.encode(env.MERCADO_PAGO_WEBHOOK_SECRET),{name:"HMAC",hash:"SHA-256"},false,["verify"]);
   if (!await crypto.subtle.verify("HMAC",key,hash,encoder.encode(manifest))) return json({error:"Firma inválida."},401);
   const payment = await provider(env,"/v1/payments/" + paymentId);
-  await settle(env.DB,payment);
+  await settle(env.STORE,payment);
   return json({ok:true});
 }
 
-async function settle(db,payment) {
+async function settle(store,payment) {
   if (!UUID.test(payment.external_reference || "") || payment.currency_id !== "UYU") return;
-  const order = await db.prepare("SELECT total,payment FROM orders WHERE id=? AND mode='live'").bind(payment.external_reference).first();
-  if (!order || Math.round(Number(payment.transaction_amount)*100) !== order.total) return;
-  const id = String(payment.id);
-  if (payment.status === "approved") {
-    await db.prepare(
-      "UPDATE orders SET provider_id=?,payment=CASE WHEN payment='pending' THEN 'paid' ELSE 'review' END " +
-      "WHERE id=? AND payment IN ('pending','canceled') AND provider_id IS NULL"
-    ).bind(id,payment.external_reference).run();
-  } else if (["refunded","charged_back"].includes(payment.status)) {
-    await db.prepare("UPDATE orders SET payment='refunded' WHERE id=? AND provider_id=? AND payment IN ('paid','review')")
-      .bind(payment.external_reference,id).run();
-  }
+  await store.settlePayment(payment.external_reference,String(payment.id),payment.status,Math.round(Number(payment.transaction_amount)*100));
 }
 
-async function readOrder(db,receipt) {
+async function readOrder(store,receipt) {
   if (!RECEIPT.test(receipt)) throw new ShopError("Pedido no encontrado.",404);
-  const row = await db.prepare(
-    "SELECT receipt,created_at,mode,payment,fulfillment,total,delivery,items FROM orders WHERE receipt=?"
-  ).bind(receipt).first();
+  const row = await store.findReceipt(receipt);
   if (!row) throw new ShopError("Pedido no encontrado.",404);
-  return {...row,items:JSON.parse(row.items),delivery:JSON.parse(row.delivery)};
+  const {created_at,mode,payment,fulfillment,total,delivery,items} = row;
+  return {receipt,created_at,mode,payment,fulfillment,total,items:JSON.parse(items),delivery:JSON.parse(delivery)};
 }
 
 async function adminOrder(req,env,id) {
   const data = await body(req);
-  const row = await env.DB.prepare("SELECT * FROM orders WHERE id=?").bind(id).first();
+  const row = await env.STORE.findOrder(id);
   if (!row) throw new ShopError("Pedido no encontrado.",404);
   if (data.action === "refresh" && row.mode === "live" && env.MERCADO_PAGO_ACCESS_TOKEN) {
     const found = await provider(env,"/v1/payments/search?limit=50&external_reference=" + encodeURIComponent(id));
     const payments = Array.isArray(found.results) ? found.results : [];
-    for (const payment of payments) await settle(env.DB,payment);
+    for (const payment of payments) await settle(env.STORE,payment);
     if (payments.length < 50 && payments.every((p)=>["rejected","cancelled","canceled"].includes(p.status)) &&
       row.expires_at + 30 * 60000 < Date.now()) {
-      await env.DB.prepare("UPDATE orders SET payment='canceled' WHERE id=? AND payment='pending'").bind(id).run();
+      await env.STORE.cancelOrder(id);
     }
     return json({ok:true});
   }
   if (!["prepared","sent","delivered"].includes(data.fulfillment)) throw new ShopError("Elegí un estado de entrega.");
-  const updated = await env.DB.prepare("UPDATE orders SET fulfillment=? WHERE id=? AND payment='paid'").bind(data.fulfillment,id).run();
-  if (!updated.meta.changes) throw new ShopError("Primero tiene que confirmarse el pago.",409);
+  if (!await env.STORE.setFulfillment(id,data.fulfillment)) throw new ShopError("Primero tiene que confirmarse el pago.",409);
   return json({ok:true});
 }
 
-async function adminSettings(req, db) {
+async function adminSettings(req, store) {
   const data = await body(req);
-  const current = await settings(db);
+  const current = await store.getSettings();
   const whatsapp = string(data.whatsapp ?? current.whatsapp,32,"el WhatsApp");
   if (whatsapp && !whatsappNumber(whatsapp)) {
     throw new ShopError("Ingresá el WhatsApp completo con código de país, por ejemplo +598 seguido del número sin el cero inicial.");
@@ -688,14 +548,14 @@ async function adminSettings(req, db) {
     shipping:{enabled:data.shipping?.enabled === true,info:string(data.shipping?.info,220,"las zonas y plazos de envío",data.shipping?.enabled === true),
       price:money(data.shipping?.price || 0,0,"el costo del envío")},
   };
-  await db.prepare("UPDATE store_settings SET config=? WHERE id=1").bind(JSON.stringify(config)).run();
+  await store.setSettings(config);
   return json({ok:true});
 }
 
 async function api(req,env,url) {
   const path = url.pathname;
   const method = req.method;
-  const db = env.DB;
+  const store = env.STORE;
   if (path === "/api/payments/mercado-pago" && method === "POST") return webhook(req,env,url);
   if (!["GET","POST","PUT"].includes(method)) throw new ShopError("Método inválido.",405);
   const origin = req.headers.get("origin");
@@ -710,55 +570,55 @@ async function api(req,env,url) {
   if (path.startsWith("/api/admin") && !await isAdmin(req,env)) {
     return json({error:"Ingresá al panel de administración.",auth:env.AUTH ? "key" : "account"},401);
   }
-  await initialize(db);
+  await store.initialize(EMPTY_SETTINGS,demoProducts(),BLACK_SAMPLE_ID,BLACK_SAMPLE_SLUG);
   const real = live(env);
   if (path === "/api/shop" && method === "GET") {
-    await expireDemos(db);
-    const conf = await settings(db);
+    await store.expireDemos(Date.now());
+    const conf = await store.getSettings();
     return json({
-      products:await catalog(db,{hideSamples:real || conf.showSampleProducts===false}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
+      products:await store.listProducts({hideSamples:real || conf.showSampleProducts===false}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
       delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy, shippingPolicy:conf.shippingPolicy || {},
       whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),whatsappOrdersEnabled:true,
     });
   }
   if (path === "/api/checkout" && method === "POST") {
-    await expireDemos(db);
-    return checkout(req,env,await settings(db));
+    await store.expireDemos(Date.now());
+    return checkout(req,env,await store.getSettings());
   }
   if (path === "/api/whatsapp-orders" && method === "POST") {
-    await expireDemos(db);
-    return prepareWhatsApp(req,env,await settings(db));
+    await store.expireDemos(Date.now());
+    return prepareWhatsApp(req,env,await store.getSettings());
   }
   const receipt = path.match(/^\/api\/receipts\/([^/]+)$/)?.[1];
   if (method === "GET" && receipt) {
-    await expireDemos(db);
-    return json(await readOrder(db,receipt));
+    await store.expireDemos(Date.now());
+    return json(await readOrder(store,receipt));
   }
   if (path === "/api/admin" && method === "GET") {
-    await expireDemos(db);
-    const history = await db.prepare("SELECT * FROM orders ORDER BY created_at DESC LIMIT 100").all();
-    const orders = history.results.map((o)=>({...o,number:o.receipt.slice(0,8).toUpperCase(),receipt:undefined,customer:JSON.parse(o.customer),delivery:JSON.parse(o.delivery),items:JSON.parse(o.items)}));
-    const conf = await settings(db);
+    await store.expireDemos(Date.now());
+    const history = await store.listOrders();
+    const orders = history.map((o)=>({...o,number:o.receipt.slice(0,8).toUpperCase(),receipt:undefined,customer:JSON.parse(o.customer),delivery:JSON.parse(o.delivery),items:JSON.parse(o.items)}));
+    const conf = await store.getSettings();
     return json({
-      products:await catalog(db,{admin:true}),orders,settings:conf,demo:!real,auth:env.AUTH ? "key" : "account",
+      products:await store.listProducts({admin:true}),orders,settings:conf,demo:!real,auth:env.AUTH ? "key" : "account",
       whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),
     });
   }
   if (path === "/api/admin/media" && method === "POST") return upload(req,env);
-  if (path === "/api/admin/whatsapp-orders" && method === "GET") return json({orders:await listWhatsApp(db,url.searchParams.get("ref"))});
+  if (path === "/api/admin/whatsapp-orders" && method === "GET") return json({orders:await listWhatsApp(store,url.searchParams.get("ref"))});
   const whatsappId = path.match(/^\/api\/admin\/whatsapp-orders\/([a-f0-9-]+)$/)?.[1];
   if (whatsappId && method === "PUT") {
-    await expireDemos(db);
+    await store.expireDemos(Date.now());
     return updateWhatsApp(req,env,whatsappId);
   }
-  if (path === "/api/admin/products" && method === "POST") return json(await saveProduct(db,await body(req),null),201);
+  if (path === "/api/admin/products" && method === "POST") return json(await saveProduct(store,await body(req),null),201);
   const stockProduct = path.match(/^\/api\/admin\/products\/([a-z0-9-]+)\/stock$/)?.[1];
-  if (stockProduct && method === "PUT") return json(await saveStock(db,await body(req),stockProduct));
+  if (stockProduct && method === "PUT") return json(await saveStock(store,await body(req),stockProduct));
   const product = path.match(/^\/api\/admin\/products\/([a-z0-9-]+)$/)?.[1];
-  if (product && method === "PUT") return json(await saveProduct(db,await body(req),product));
+  if (product && method === "PUT") return json(await saveProduct(store,await body(req),product));
   const order = path.match(/^\/api\/admin\/orders\/([a-z0-9-]+)$/)?.[1];
   if (order && method === "PUT") return adminOrder(req,env,order);
-  if (path === "/api/admin/settings" && method === "PUT") return adminSettings(req,db);
+  if (path === "/api/admin/settings" && method === "PUT") return adminSettings(req,store);
   throw new ShopError("No encontramos esta página.",404);
 }
 
@@ -778,8 +638,9 @@ export default {
   async fetch(req, env) {
     const url = new URL(req.url);
     try {
-      if (url.pathname.startsWith("/api/")) return await api(req,env,url);
-      if (url.pathname.startsWith("/media/")) return await media(req,env,url.pathname.slice(7));
+      const storeEnv=env.STORE ? env : {...env,STORE:sqlStore(env.DB)};
+      if (url.pathname.startsWith("/api/")) return await api(req,storeEnv,url);
+      if (url.pathname.startsWith("/media/")) return await media(req,storeEnv,url.pathname.slice(7));
       if (!["GET","HEAD"].includes(req.method)) return new Response(null,{status:405});
       const asset = serveAsset(url.pathname);
       if (asset) return asset;

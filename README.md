@@ -20,7 +20,9 @@ En **Stock** podés actualizar cantidades por talle y pieza desde el listado. En
 
 Importá este repositorio con el preset **Other**. El archivo `vercel.json` configura `site` como carpeta pública y envía las rutas de catálogo, pedidos y administración a la función correspondiente.
 
-Para guardar productos, fotos y stock desde el panel, conectá una base de Turso Cloud al proyecto en Vercel. La integración agrega `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN`. Las tablas se crean en la primera conexión. [Turso Cloud en Vercel](https://vercel.com/marketplace/tursocloud/database)
+La tienda comparte el catálogo, las fotos, el stock y los pedidos de Firestore entre todos los dispositivos que abren la URL publicada. En Vercel, `GREGORIAS_FIRESTORE` es un JSON con `projectId`, `audience` del proveedor de identidad de Google Cloud y `active: true` después de la importación. La función de producción se conecta con la identidad OIDC de Vercel. La vista previa de Windows usa su propia base local.
+
+Para importar una tienda que usa Turso, conservá `TURSO_DATABASE_URL` y `TURSO_AUTH_TOKEN` (o `TURSO_DATABASE_TURSO_AUTH_TOKEN`) y configurá el destino sin `active`. Con la sesión del panel abierta, visitá `/api/admin/firestore` para verificar la conexión e importar. La copia mantiene la tienda visible y pausa las escrituras durante la verificación. Después de confirmar el resultado, agregá `active: true` y volvé a desplegar para usar Firestore directamente.
 
 Agregá `GREGORIAS_ADMIN_KEY` en **Settings → Environment Variables** con una clave aleatoria de 32 bytes en base64url. En PowerShell podés generar una y copiarla al portapapeles con este comando. Esta clave firma las sesiones del panel y sirve para ingresar cuando configurás solo esta variable.
 

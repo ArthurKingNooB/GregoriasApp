@@ -12,7 +12,8 @@
   ],
   "functions": {
     "api/dispatch.js": {
-      "includeFiles": "drizzle/*.sql"
+      "includeFiles": "drizzle/*.sql",
+      "maxDuration": 60
     }
   }
 }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {randomBytes} from "node:crypto";
 import {readFile} from "node:fs/promises";
 import {test} from "node:test";
+import {deserialize,serialize} from "node:v8";
 import {createClient} from "@libsql/client";
 import {createHandler} from "../api/dispatch.js";
 import {storageFromClient} from "../server/turso.js";
@@ -20,6 +21,47 @@ function json(data, options={}) {
     headers:{"Content-Type":"application/json",Origin:options.origin || site,...options.headers},
     body:JSON.stringify(data),
   };
+}
+
+function firestoreFixture() {
+  const records=new Map();
+  const clone=(value)=>deserialize(serialize(value));
+  function doc(path) {
+    const ref={path,id:path.split("/").at(-1),collection:(name)=>collection(path+"/"+name),async get() {
+      return {id:ref.id,exists:records.has(path),data:()=>clone(records.get(path))};
+    }};
+    return ref;
+  }
+  function collection(path, filters=[], sort, limit=Infinity) {
+    return {
+      doc:(id)=>doc(path+"/"+id),
+      where:(field,operator,value)=>collection(path,[...filters,(row)=>operator==="array-contains" ? row[field].includes(value) : row[field]===value],sort,limit),
+      orderBy:(field,order)=>collection(path,filters,(a,b)=>(a[1][field]-b[1][field])*(order==="desc" ? -1 : 1),limit),
+      limit:(n)=>collection(path,filters,sort,n),
+      async get() {
+        const matches=[...records].filter(([key,row])=>key.slice(0,key.lastIndexOf("/"))===path && filters.every((match)=>match(row)));
+        if (sort) matches.sort(sort);
+        return {docs:await Promise.all(matches.slice(0,limit).map(([key])=>doc(key).get()))};
+      },
+    };
+  }
+  const firestore={doc,collection,getAll:(...refs)=>Promise.all(refs.map((ref)=>ref.get())),
+    batch() {
+      const writes=[];
+      const set=(ref,row)=>writes.push(()=>records.set(ref.path,clone(row)));
+      return {set,create:set,update:(ref,row)=>writes.push(()=>records.set(ref.path,{...records.get(ref.path),...clone(row)})),async commit() {
+        if (firestore.beforeCommit) await firestore.beforeCommit();
+        for (const write of writes) write();
+      }};
+    },
+    async runTransaction(apply) {
+      const batch=firestore.batch();
+      const result=await apply({...batch,get:(ref)=>ref.get(),getAll:firestore.getAll});
+      await batch.commit();
+      return result;
+    },
+  };
+  return firestore;
 }
 
 test("Vercel sirve el catálogo y permite armar un pedido por WhatsApp sin base de datos",async()=>{
@@ -261,6 +303,75 @@ test("la edición rápida de stock cambia solo el talle solicitado y preserva la
   assert.equal(after.price,before.price);
   assert.equal((await update({"bottom:L":3})).status,409);
   assert.equal((await update({"bottom:L":-1},after.version)).status,400);
+});
+
+test("la migración mantiene Turso disponible ante un fallo y comparte stock, pedidos y fotos entre sesiones al activarse",async(t)=>{
+  const client=createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const source=await storageFromClient(client);
+  const cloud=firestoreFixture();
+  const key=randomBytes(32).toString("base64url");
+  const target={projectId:"demo-gregorias",audience:"https://iam.googleapis.com/projects/555/locations/global/workloadIdentityPools/gregorias/providers/vercel"};
+  const config={TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured",GREGORIAS_ADMIN_KEY:key,GREGORIAS_FIRESTORE:JSON.stringify(target)};
+  const handler=createHandler(config,async()=>source,()=>cloud);
+  const login=await request(handler,"/api/session/login",json({key}));
+  const headers={Cookie:login.headers.get("set-cookie").split(";")[0]};
+  const panel=async(app)=>(await request(app,"/api/admin",{headers})).json();
+  const original=await panel(handler);
+  const model=original.products.find(({slug})=>slug==="mimosa");
+  const photoBytes=await readFile(new URL("../site/assets/safira.jpg",import.meta.url));
+  const upload=await request(handler,"/api/admin/media",{
+    method:"POST",headers:{...headers,Origin:site,"Content-Type":"image/jpeg"},body:photoBytes,
+  });
+  assert.equal(upload.status,201);
+  const {url}=await upload.json();
+  const item={id:model.id,price:model.price,top:"M",bottom:"L",quantity:1};
+  const prepared=await request(handler,"/api/whatsapp-orders",json({requestId:crypto.randomUUID(),items:[item]}));
+  assert.equal(prepared.status,201);
+  const pending=await prepared.json();
+
+  const path="/api/admin/firestore";
+  const migrate=(origin=site)=>request(handler,path,{method:"POST",headers:{...headers,Origin:origin}});
+  assert.equal((await request(handler,path)).status,401);
+  assert.equal((await migrate("https://otra.example")).status,403);
+  assert.match(await (await request(handler,path,{headers})).text(),/Importar y activar Firestore/);
+  let stayedAvailable=false;
+  cloud.beforeCommit=async()=>{
+    const storefront=await request(handler,"/api/shop");
+    assert.equal(storefront.status,200);
+    await assert.rejects(client.execute("UPDATE products SET price=price+1"),/storage_cutover/);
+    stayedAvailable=true;
+    throw new Error("Fallo de escritura simulado");
+  };
+  assert.equal((await migrate()).status,503);
+  assert.equal(stayedAvailable,true);
+  assert.deepEqual((await panel(handler)).products,original.products);
+  assert.equal((await client.execute("SELECT status FROM shop_backend")).rows[0].status,"turso");
+  delete cloud.beforeCommit;
+
+  const completed=await migrate();
+  assert.equal(completed.status,200);
+  assert.match(await completed.text(),/Firestore está en uso/);
+  await assert.rejects(client.execute("UPDATE products SET price=price+1"),/storage_cutover/);
+  assert.deepEqual((await panel(handler)).products,original.products);
+  const photo=await request(handler,url,{headers});
+  assert.equal(photo.status,200);
+  assert.deepEqual(Buffer.from(await photo.arrayBuffer()),photoBytes);
+
+  const phone=createHandler({...config,GREGORIAS_FIRESTORE:JSON.stringify({...target,active:true})},async()=>{
+    assert.fail("Firestore activo no requiere Turso");
+  },()=>cloud);
+  const phoneLogin=await request(phone,"/api/session/login",json({key}));
+  const phoneHeaders={Cookie:phoneLogin.headers.get("set-cookie").split(";")[0]};
+  const update=await request(phone,"/api/admin/products/"+model.id+"/stock",json({version:model.version,changes:{"bottom:L":3}},{method:"PUT",headers:phoneHeaders}));
+  assert.equal(update.status,200);
+  const readStock=async()=>(await panel(handler)).products.find(({id})=>id===model.id).variants["bottom:L"];
+  assert.equal(await readStock(),3);
+  const orderPath="/api/admin/whatsapp-orders/"+pending.id;
+  const confirm=()=>request(phone,orderPath,json({action:"confirm"},{method:"PUT",headers:phoneHeaders}));
+  assert.equal((await (await confirm()).json()).reference,pending.reference);
+  assert.equal((await confirm()).status,200);
+  assert.equal(await readStock(),2);
 });
 
 test("las medidas por pieza, los tipos de foto y la política se guardan sin cambiar la ficha de muestra",async(t)=>{

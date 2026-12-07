@@ -7,6 +7,21 @@ const sqlFiles = [
   new URL("../drizzle/0002_whatsapp_orders.sql",import.meta.url),
 ];
 const CHUNK_SIZE = 384 * 1024;
+const guardedTables = ["products","inventory","store_settings","orders","order_inventory","whatsapp_orders","hosted_photo_chunks"];
+const cutoverSchema = [
+  `CREATE TABLE IF NOT EXISTS shop_backend (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    status TEXT NOT NULL CHECK (status IN ('turso','copying','firestore')),
+    lease TEXT NOT NULL DEFAULT '',
+    expires_at INTEGER NOT NULL DEFAULT 0
+  )`,
+  "INSERT OR IGNORE INTO shop_backend (id,status) VALUES (1,'turso')",
+  ...guardedTables.flatMap((table)=>["INSERT","UPDATE","DELETE"].map((event)=>
+    `CREATE TRIGGER IF NOT EXISTS ${table}_backend_${event.toLowerCase()} BEFORE ${event} ON ${table}
+     WHEN EXISTS (SELECT 1 FROM shop_backend WHERE status='firestore' OR (status='copying' AND expires_at>unixepoch()))
+     BEGIN SELECT RAISE(ABORT,'storage_cutover'); END`
+  )),
+];
 
 export function database(client) {
   return {
@@ -68,7 +83,7 @@ export async function initialize(client) {
   const migrations = await Promise.all(sqlFiles.map((file)=>readFile(file,"utf8")));
   const statements = migrations.flatMap((sql)=>sql.split(/^\s*--> statement-breakpoint\s*$/m))
     .map((statement)=>statement.trim()).filter(Boolean);
-  await client.batch(statements,"write");
+  await client.batch([...statements,...cutoverSchema],"write");
 }
 
 export async function storageFromClient(client) {

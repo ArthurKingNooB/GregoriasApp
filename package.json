@@ -11,6 +11,9 @@
     "test": "node --test scripts/shop.test.mjs scripts/vercel.test.mjs"
   },
   "dependencies": {
-    "@libsql/client": "0.18.0"
+    "@google-cloud/firestore": "9.4.1",
+    "@libsql/client": "0.18.0",
+    "@vercel/oidc": "5.0.1",
+    "google-auth-library": "11.3.4"
   }
 }
