@@ -29,6 +29,7 @@ export async function api(path,options={}) {
     error.status = response.status;
     error.auth = data.auth;
     error.setup = data.setup;
+    error.code = data.code;
     throw error;
   }
   return data;

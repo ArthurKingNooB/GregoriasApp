@@ -6,13 +6,15 @@ Tienda y panel para vender bikinis de Gregorias. Se puede recorrer todo el pedid
 
 - Entrá a la colección y tocá **Elegir talle** en la bikini que te guste.
 - En la ficha vas a ver fotos, precio, color, descripción y los talles disponibles. Tocá **Ampliar foto** para ver los detalles de la tela. Si elegís un conjunto combinable, marcá un talle para el top y otro para la bombacha.
-- Tocá **Agregar al carrito** y después **Pedir por WhatsApp**. Se abre el chat de Gregorias con los modelos, talles, cantidades y subtotal listos para enviar. La disponibilidad, el pago y la entrega se coordinan en el chat.
+- Tocá **Agregar al carrito**. Ahí podés cambiar talles o cantidades y revisar el subtotal. **Pedir por WhatsApp** prepara el mensaje con una referencia, los modelos elegidos y el subtotal.
 
 ## Cargar una publicación
 
 Tocá dos veces seguidas el ícono de **Perfil**, al lado del carrito. Iniciá sesión y elegí **Nuevo producto**. Poné nombre, precio en pesos uruguayos, descripción, color, material, cuidados y una guía de medidas si corresponde. Subí las fotos, marcá la portada, seleccioná los talles que ofrecés y poné las unidades disponibles de cada uno. Podés guardar un borrador, revisar la vista previa o publicar. Editá una publicación para cambiar un precio, ajustar el stock o archivarla.
 
-Usá **Destacar en el banner y la colección** para incluir la portada de una publicación en el carrusel de la portada. En **Configuración** podés actualizar el WhatsApp, ocultar el catálogo de muestra y cargar las condiciones de entrega, cambios y la guía general de talles. La pestaña **Pedidos** reúne los pedidos hechos con el pago en línea.
+Usá **Destacar en el banner y la colección** para incluir la portada de una publicación en el carrusel de la portada. En **Configuración** podés actualizar el WhatsApp, ocultar el catálogo de muestra y cargar las condiciones de entrega, cambios y la guía general de talles.
+
+En **Stock** podés actualizar cantidades por talle y pieza desde el listado. En **Pedidos** podés buscar la referencia de WhatsApp y confirmar el pedido cuando lo acuerdes con la clienta. Confirmar descuenta las unidades disponibles. Los pendientes vencen a las 24 horas y mantienen el stock disponible mientras tanto.
 
 ## Desplegar en Vercel
 

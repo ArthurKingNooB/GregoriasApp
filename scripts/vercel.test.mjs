@@ -178,6 +178,91 @@ test("una contraseña de administración reemplaza el ingreso con la clave de fi
   assert.equal((await request(handlerWith("12345678"),"/api/admin")).status,503);
 });
 
+test("WhatsApp valida stock compartido, prepara una referencia y descuenta recién al confirmar",async(t)=>{
+  const client=createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const storage=await storageFromClient(client);
+  const key=randomBytes(32).toString("base64url");
+  const handler=createHandler({TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured",GREGORIAS_ADMIN_KEY:key},async()=>storage);
+  const shop=await (await request(handler,"/api/shop")).json();
+  const mimosa=shop.products.find((product)=>product.slug==="mimosa");
+  assert.equal(mimosa.stock["bottom:L"],2);
+  assert.equal(mimosa.variants["bottom:L"],true);
+  assert.equal(shop.whatsappOrdersEnabled,true);
+
+  const login=await request(handler,"/api/session/login",json({key}));
+  const headers={Cookie:login.headers.get("set-cookie").split(";")[0]};
+  const admin=async()=>(await request(handler,"/api/admin",{headers})).json();
+  const model=async()=>(await admin()).products.find(({id})=>id===mimosa.id);
+  const line=(top,quantity)=>({id:mimosa.id,price:mimosa.price,top,bottom:"L",quantity});
+  const prepare=(items,requestId=crypto.randomUUID())=>request(handler,"/api/whatsapp-orders",json({requestId,items}));
+  const update=(order,action="confirm")=>request(handler,"/api/admin/whatsapp-orders/"+order.id,json({action},{method:"PUT",headers}));
+  const impossible=await prepare([line("M",2),line("S",1)]);
+  assert.equal(impossible.status,409);
+  assert.match((await impossible.json()).error,/Bombacha L/);
+  assert.equal((await prepare([{...line("M",1),price:mimosa.price-100}])).status,409);
+
+  const requestId=crypto.randomUUID();
+  const quotes=await Promise.all([prepare([line("M",2)],requestId),prepare([line("M",2)],requestId)]);
+  assert.deepEqual(quotes.map(({status})=>status).sort(),[200,201]);
+  const [first,reopened]=await Promise.all(quotes.map((response)=>response.json()));
+  assert.equal(first.reference,reopened.reference);
+  assert.match(first.reference,/^GS-[A-Z2-9]{7}$/);
+  assert.equal(first.status,"pending");
+  assert.equal(first.items[0].size,"Top M · Bombacha L");
+  assert.equal(first.total,mimosa.price*2);
+  assert.equal((await model()).variants["bottom:L"],2);
+  assert.equal((await prepare([line("M",1)],requestId)).status,409);
+  const competing=await (await prepare([line("S",2)])).json();
+  const abandoned=await (await prepare([line("S",1)])).json();
+
+  const listUrl=site+"/api/dispatch?__route=/api/admin/whatsapp-orders&ref="+first.reference.toLowerCase();
+  assert.equal((await request(handler,"/api/admin/whatsapp-orders")).status,401);
+  let listed=await (await handler.fetch(new Request(listUrl,{headers}))).json();
+  assert.deepEqual(listed.orders.map(({reference})=>reference),[first.reference]);
+  const rows=first.items.map((item)=>({p:item,item,description:item.size,available:true}));
+  assert.match(new URL(whatsappOrder(shop.whatsapp,rows,first.total,first.reference)).searchParams.get("text"),new RegExp(first.reference));
+
+  const confirmations=await Promise.all([update(first),update(first)]);
+  assert.deepEqual(confirmations.map(({status})=>status),[200,200]);
+  assert.equal((await model()).variants["bottom:L"],0);
+  assert.equal((await model()).variants["top:M"],2);
+  assert.equal((await update(competing)).status,409);
+  assert.equal((await prepare([line("M",2)],requestId)).status,409);
+  listed=await (await handler.fetch(new Request(listUrl,{headers}))).json();
+  assert.equal(listed.orders[0].status,"confirmed");
+  assert.equal(listed.orders[0].items[0].price,mimosa.price);
+
+  await client.execute({sql:"UPDATE whatsapp_orders SET expires_at=? WHERE id=?",args:[Date.now()-1,abandoned.id]});
+  const expiredList=await (await request(handler,"/api/admin/whatsapp-orders",{headers})).json();
+  assert.equal(expiredList.orders.find(({id})=>id===abandoned.id).status,"expired");
+  assert.equal((await update(abandoned)).status,409);
+  assert.equal((await model()).variants["bottom:L"],0);
+});
+
+test("la edición rápida de stock cambia solo el talle solicitado y preserva la versión del producto",async(t)=>{
+  const client=createClient({url:"file::memory:"});
+  t.after(()=>client.close());
+  const storage=await storageFromClient(client);
+  const key=randomBytes(32).toString("base64url");
+  const handler=createHandler({TURSO_DATABASE_URL:"configured",TURSO_AUTH_TOKEN:"configured",GREGORIAS_ADMIN_KEY:key},async()=>storage);
+  const login=await request(handler,"/api/session/login",json({key}));
+  const headers={Cookie:login.headers.get("set-cookie").split(";")[0]};
+  const before=(await (await request(handler,"/api/admin",{headers})).json()).products.find((product)=>product.slug==="mimosa");
+  const path="/api/admin/products/"+before.id+"/stock";
+  const update=(changes,version=before.version)=>request(handler,path,json({version,changes},{method:"PUT",headers}));
+  assert.equal((await update({"bottom:XL":1})).status,400);
+  const response=await update({"bottom:L":1});
+  assert.equal(response.status,200);
+  const after=await response.json();
+  assert.deepEqual(after.variants,{...before.variants,"bottom:L":1});
+  assert.equal(after.version,before.version+1);
+  assert.deepEqual(after.images,before.images);
+  assert.equal(after.price,before.price);
+  assert.equal((await update({"bottom:L":3})).status,409);
+  assert.equal((await update({"bottom:L":-1},after.version)).status,400);
+});
+
 test("las medidas por pieza, los tipos de foto y la política se guardan sin cambiar la ficha de muestra",async(t)=>{
   const client = createClient({url:"file::memory:"});
   t.after(()=>client.close());

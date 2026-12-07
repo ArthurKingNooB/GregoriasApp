@@ -32,7 +32,9 @@ const manifest = ".openai/hosting.json";
 await mkdir(dirname(output),{recursive:true});
 await mkdir(join(root,"dist",".openai"),{recursive:true});
 await mkdir(join(root,"dist","drizzle"),{recursive:true});
+await mkdir(join(root,"dist","site"),{recursive:true});
 await writeFile(output,"const SITE_ASSETS = " + JSON.stringify(files) + ";\n" + worker);
+await copyFile(join(root,"site","inventory.js"),join(root,"dist","site","inventory.js"));
 await copyFile(join(root,manifest),join(root,"dist",manifest));
 for (const migration of await readdir(join(root,"drizzle"))) {
   if (migration.endsWith(".sql")) await copyFile(join(root,"drizzle",migration),join(root,"dist","drizzle",migration));

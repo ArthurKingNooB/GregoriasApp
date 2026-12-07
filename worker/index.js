@@ -1,3 +1,5 @@
+import {cartLineLimit,lineQuantityLimit,lineKey,summarizeCart,variantLabel} from "../site/inventory.js";
+
 const SIZES = ["XS", "S", "M", "L", "XL", "XXL"];
 const FIT_SIZES = ["S", "M", "L"];
 const MEASUREMENT = /^([0-9]{1,3}(?:[.,][0-9]{1,2})?)(?:\s*[-–—]\s*([0-9]{1,3}(?:[.,][0-9]{1,2})?))?$/;
@@ -5,6 +7,8 @@ const PRODUCT_STATUS = ["draft", "published", "archived"];
 const IMAGE = /^\/(?:assets\/[a-z0-9-]+\.(?:jpg|png)|media\/[a-f0-9-]{36})$/;
 const UUID = /^[a-f0-9-]{36}$/;
 const RECEIPT = /^[a-f0-9]{32}$/;
+const WHATSAPP_REFERENCE = /^GS-[2-9A-HJ-NP-Z]{7}$/;
+const WHATSAPP_LIFETIME = 24 * 60 * 60 * 1000;
 const MAX_PRICE = 999999900;
 const DEFAULT_WHATSAPP = "59892420997";
 const SHIPPING_TOPICS = {
@@ -56,18 +60,19 @@ function storeWhatsApp(value, fallback) {
 
 export function sampleCatalog(hostedWhatsApp) {
   const products = demoProducts().map(({details,variants,...product})=>({
-    ...product,...details,variants:Object.fromEntries(Object.entries(variants).map(([key,stock])=>[key,stock>0])),
+    ...product,...details,stock:variants,variants:Object.fromEntries(Object.entries(variants).map(([key,stock])=>[key,stock>0])),
   }));
   return {
-    products,demo:true,checkoutEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:"",shippingPolicy:{},
+    products,demo:true,checkoutEnabled:false,whatsappOrdersEnabled:false,admin:false,sizes:SIZES,delivery:[],sizeGuide:"",contact:"",policy:"",shippingPolicy:{},
     whatsapp:storeWhatsApp("",hostedWhatsApp),
   };
 }
 
 class ShopError extends Error {
-  constructor(message, status = 400) {
+  constructor(message, status = 400, code) {
     super(message);
     this.status = status;
+    this.code = code;
   }
 }
 
@@ -181,6 +186,7 @@ async function catalog(db, {admin = false, hideSamples = false, slug = ""} = {})
     return {
       id:row.id, slug:row.slug, name:row.name, price:row.price, kind:row.kind, status:row.status,
       demo:Boolean(row.demo), featured:Boolean(row.featured), version:row.version, variants,
+      ...(!admin && {stock:v}),
       ...JSON.parse(row.details),
     };
   });
@@ -282,6 +288,33 @@ async function saveProduct(db, input, id) {
   return (await catalog(db,{admin:true,slug}))[0];
 }
 
+async function saveStock(db, input, id) {
+  const old = await db.prepare("SELECT slug,version FROM products WHERE id=?").bind(id).first();
+  if (!old) throw new ShopError("Ese producto no existe.",404);
+  if (old.version !== input.version) throw new ShopError("El stock cambió. Cargá los saldos actuales antes de guardar.",409);
+  if (!input.changes || typeof input.changes !== "object" || Array.isArray(input.changes)) {
+    throw new ShopError("Revisá las cantidades.");
+  }
+  const {results} = await db.prepare("SELECT variant FROM inventory WHERE product_id=? AND enabled=1").bind(id).all();
+  const offered = new Set(results.map(({variant})=>variant));
+  const changes = Object.entries(input.changes);
+  if (!changes.length || changes.some(([variant])=>!offered.has(variant))) throw new ShopError("Revisá los talles ofrecidos.");
+  const statements = [db.prepare(
+    "UPDATE products SET version=CASE WHEN version=? THEN version+1 ELSE 0 END WHERE id=?"
+  ).bind(input.version,id)];
+  for (const [variant,count] of changes) {
+    statements.push(db.prepare("UPDATE inventory SET available=? WHERE product_id=? AND variant=? AND enabled=1")
+      .bind(integer(count,0,100000,"el stock"),id,variant));
+  }
+  try {
+    await db.batch(statements);
+  } catch (error) {
+    if (String(error).includes("version > 0")) throw new ShopError("El stock cambió. Cargá los saldos actuales antes de guardar.",409);
+    throw error;
+  }
+  return (await catalog(db,{admin:true,slug:old.slug}))[0];
+}
+
 async function upload(req, env) {
   const type = req.headers.get("content-type")?.split(";")[0];
   if (!["image/jpeg","image/png","image/webp"].includes(type)) throw new ShopError("Elegí una foto JPG, PNG o WebP.");
@@ -352,6 +385,45 @@ function customerFor(input, delivery, real) {
   return {name,email,phone,address};
 }
 
+function requestLines(input) {
+  const selections = list(input,cartLineLimit,"tu carrito");
+  if (!selections.length) throw new ShopError("Tu carrito está vacío.");
+  return selections.map((item)=>{
+    const row = {
+      id:string(item?.id,80,"el modelo",true),
+      quantity:integer(item?.quantity,1,lineQuantityLimit,"la cantidad"),
+      price:money(item?.price,0,"el precio"),
+    };
+    for (const piece of ["size","top","bottom"]) {
+      if (item[piece] === undefined) continue;
+      if (!SIZES.includes(item[piece])) throw new ShopError("Revisá los talles.");
+      row[piece] = item[piece];
+    }
+    return row;
+  });
+}
+
+function checkedCart(selections, products, checkPrice = true) {
+  const summary = summarizeCart(selections,products);
+  const missing = summary.lines.find(({p})=>!p);
+  if (missing) throw new ShopError("Hay un modelo que ya no está disponible.",409);
+  const short = summary.lines.find(({available})=>!available);
+  if (short) {
+    const {variant,stock} = short.shortages[0];
+    throw new ShopError(short.p.name + " · " + variantLabel(variant) + ": quedan " + stock + " unidades. Revisá las cantidades.",409);
+  }
+  const repriced = checkPrice && summary.lines.find(({p,item})=>p.price!==item.price);
+  if (repriced) throw new ShopError("Cambió el precio de " + repriced.p.name + ". Revisá el carrito.",409);
+  return {
+    subtotal:summary.subtotal,
+    items:summary.lines.map(({p,item,description})=>({
+      id:p.id,slug:p.slug,name:p.name,price:p.price,photo:p.images[0]?.url || "",
+      size:description,quantity:item.quantity,demo:!!p.demo,
+    })),
+    stock:[...summary.demand.values()].map(({id,variant,quantity})=>({id,variant,quantity})),
+  };
+}
+
 async function checkout(req, env, conf) {
   const input = await body(req);
   const db = env.DB;
@@ -366,30 +438,8 @@ async function checkout(req, env, conf) {
   const delivery = methodsFor(conf,real).find((method) => method.id === input.delivery);
   if (!delivery) throw new ShopError("Elegí cómo querés recibir el pedido.");
   const customer = customerFor(input.customer,delivery,real);
-  const selections = list(input.items,20,"tu carrito");
-  if (!selections.length) throw new ShopError("Tu carrito está vacío.");
-  const products = new Map((await catalog(db,{hideSamples:real || conf.showSampleProducts===false})).map((p) => [p.id,p]));
-  const reserved = new Map();
-  const items = [];
-  let subtotal = 0;
-  for (const selection of selections) {
-    const p = products.get(selection?.id);
-    if (!p) throw new ShopError("Hay un modelo que ya no está disponible.",409);
-    if (p.price !== selection.price) throw new ShopError("Cambió el precio de " + p.name + ". Revisá el carrito.",409);
-    const quantity = integer(selection.quantity,1,10,"la cantidad de " + p.name);
-    const variants = p.kind === "mix" ? ["top:" + selection.top,"bottom:" + selection.bottom] : ["set:" + selection.size];
-    for (const variant of variants) {
-      if (!p.variants[variant]) throw new ShopError("El talle elegido de " + p.name + " se agotó.",409);
-      const key = p.id + "|" + variant;
-      reserved.set(key,(reserved.get(key) || 0) + quantity);
-    }
-    items.push({
-      id:p.id, slug:p.slug, name:p.name, price:p.price, photo:p.images[0]?.url || "",
-      size:p.kind === "mix" ? "Top " + selection.top + " · Bombacha " + selection.bottom : "Talle " + selection.size,
-      quantity,
-    });
-    subtotal += p.price * quantity;
-  }
+  const products = await catalog(db,{hideSamples:real || conf.showSampleProducts===false});
+  const {items,subtotal,stock} = checkedCart(requestLines(input.items),products);
   const receipt = crypto.randomUUID().replaceAll("-","");
   const expires = Date.now() + (real ? 30 : 10) * 60000;
   const order = {id,receipt,mode,items,customer,total:subtotal+delivery.price,delivery};
@@ -398,8 +448,7 @@ async function checkout(req, env, conf) {
   const batch = [db.prepare(
     "INSERT INTO orders (id,receipt,created_at,expires_at,mode,payment,total,customer,delivery,items) VALUES (?,?,?,?,?,?,?,?,?,?)"
   ).bind(id,receipt,Date.now(),expires,mode,payment,order.total,JSON.stringify(customer),JSON.stringify(delivery),JSON.stringify(items))];
-  for (const [key,quantity] of reserved) {
-    const [productId,variant] = key.split("|");
+  for (const {id:productId,variant,quantity} of stock) {
     batch.push(db.prepare("INSERT INTO order_inventory VALUES (?,?,?,?)").bind(id,productId,variant,quantity));
   }
   if (!real && input.outcome === "canceled") batch.push(db.prepare("UPDATE orders SET payment='canceled' WHERE id=?").bind(id));
@@ -421,6 +470,99 @@ async function checkout(req, env, conf) {
     }
     return json({receipt},201);
   }
+}
+
+function orderReference() {
+  const alphabet = "23456789ABCDEFGHJKLMNPQRSTUVWXYZ";
+  return "GS-" + Array.from(crypto.getRandomValues(new Uint8Array(7)),(byte)=>alphabet[byte & 31]).join("");
+}
+
+function whatsappOrderView({id,reference,status,created_at,expires_at,confirmed_at,total,items}) {
+  return {
+    id,reference,created_at,expires_at,confirmed_at,total,items:JSON.parse(items),
+    status:status==="pending" && expires_at<=Date.now() ? "expired" : status,
+  };
+}
+
+async function prepareWhatsApp(req, env, conf) {
+  const {requestId,items} = await body(req);
+  if (typeof requestId !== "string" || !UUID.test(requestId)) throw new ShopError("Volvé a preparar el pedido.");
+  const selections = requestLines(items);
+  const request = JSON.stringify([...selections].sort((a,b)=>lineKey(a).localeCompare(lineKey(b)) || a.quantity-b.quantity || a.price-b.price));
+  const db = env.DB;
+  const getOrder = ()=>db.prepare("SELECT * FROM whatsapp_orders WHERE id=?").bind(requestId).first();
+  const result = (row,status)=>json({...whatsappOrderView(row),whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP)},status);
+  const getProducts = ()=>catalog(db,{hideSamples:live(env) || conf.showSampleProducts===false});
+  const reuse = async (row)=>{
+    if (row.request_items!==request) throw new ShopError("Cambió el carrito. Volvé a preparar el pedido.",409,"order_closed");
+    if (row.status!=="pending" || row.expires_at<=Date.now()) {
+      throw new ShopError("Ese pedido ya se cerró o venció. Podés preparar uno nuevo.",409,"order_closed");
+    }
+    checkedCart(selections,await getProducts(),false);
+    return result(row,200);
+  };
+  const existing = await getOrder();
+  if (existing) return reuse(existing);
+  const cart = checkedCart(selections,await getProducts());
+  const createdAt = Date.now();
+  for (let attempt=0; attempt<3; attempt++) {
+    try {
+      await db.prepare(
+        "INSERT INTO whatsapp_orders (id,reference,created_at,expires_at,total,request_items,items,stock) VALUES (?,?,?,?,?,?,?,?)"
+      ).bind(requestId,orderReference(),createdAt,createdAt+WHATSAPP_LIFETIME,cart.subtotal,request,
+        JSON.stringify(cart.items),JSON.stringify(cart.stock)).run();
+      return result(await getOrder(),201);
+    } catch (error) {
+      const retry = await getOrder();
+      if (retry) return reuse(retry);
+      if (String(error).includes("whatsapp_quote_changed")) throw new ShopError("Cambió el stock o el precio. Revisá el carrito.",409);
+      if (!String(error).includes("whatsapp_orders.reference")) throw error;
+    }
+  }
+  throw new ShopError("No se pudo generar la referencia. Probá de nuevo.",503);
+}
+
+async function listWhatsApp(db, reference) {
+  const ref = (reference || "").trim().toUpperCase();
+  if (ref && !WHATSAPP_REFERENCE.test(ref)) return [];
+  const {results} = ref
+    ? await db.prepare("SELECT * FROM whatsapp_orders WHERE reference=?").bind(ref).all()
+    : await db.prepare("SELECT * FROM whatsapp_orders ORDER BY created_at DESC LIMIT 100").all();
+  return results.map(whatsappOrderView);
+}
+
+async function updateWhatsApp(req, env, id) {
+  const {action} = await body(req);
+  if (action!=="confirm" && action!=="cancel") throw new ShopError("Elegí qué hacer con el pedido.");
+  const db = env.DB;
+  const getOrder = ()=>db.prepare("SELECT * FROM whatsapp_orders WHERE id=?").bind(id).first();
+  const row = await getOrder();
+  if (!row) throw new ShopError("Ese pedido no existe.",404);
+  const status = action==="confirm" ? "confirmed" : "canceled";
+  if (row.status===status) return json(whatsappOrderView(row));
+  if (whatsappOrderView(row).status!=="pending") throw new ShopError("Ese pedido ya se cerró o venció.",409);
+  if (action==="confirm") {
+    const conf = await settings(db);
+    try {
+      checkedCart(JSON.parse(row.request_items),await catalog(db,{hideSamples:live(env) || conf.showSampleProducts===false}),false);
+    } catch (error) {
+      const concurrent = await getOrder();
+      if (concurrent.status===status) return json(whatsappOrderView(concurrent));
+      throw error;
+    }
+  }
+  const at = Date.now();
+  try {
+    await db.prepare(
+      "UPDATE whatsapp_orders SET status=?,confirmed_at=? WHERE id=? AND status='pending' AND expires_at>?"
+    ).bind(status,action==="confirm" ? at : null,id,at).run();
+  } catch (error) {
+    if (String(error).includes("whatsapp_stock_changed")) throw new ShopError("El stock cambió. Revisá las cantidades antes de confirmar.",409);
+    throw error;
+  }
+  const updated = await getOrder();
+  if (updated.status!==status) throw new ShopError("Ese pedido ya se cerró o venció.",409);
+  return json(whatsappOrderView(updated));
 }
 
 async function provider(env,path,options={}) {
@@ -576,12 +718,16 @@ async function api(req,env,url) {
     return json({
       products:await catalog(db,{hideSamples:real || conf.showSampleProducts===false}), demo:!real, admin:await isAdmin(req,env), sizes:SIZES,
       delivery:methodsFor(conf,real), sizeGuide:conf.sizeGuide, contact:conf.contact, policy:conf.policy, shippingPolicy:conf.shippingPolicy || {},
-      whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),
+      whatsapp:storeWhatsApp(conf.whatsapp,env.GREGORIAS_WHATSAPP),whatsappOrdersEnabled:true,
     });
   }
   if (path === "/api/checkout" && method === "POST") {
     await expireDemos(db);
     return checkout(req,env,await settings(db));
+  }
+  if (path === "/api/whatsapp-orders" && method === "POST") {
+    await expireDemos(db);
+    return prepareWhatsApp(req,env,await settings(db));
   }
   const receipt = path.match(/^\/api\/receipts\/([^/]+)$/)?.[1];
   if (method === "GET" && receipt) {
@@ -599,7 +745,15 @@ async function api(req,env,url) {
     });
   }
   if (path === "/api/admin/media" && method === "POST") return upload(req,env);
+  if (path === "/api/admin/whatsapp-orders" && method === "GET") return json({orders:await listWhatsApp(db,url.searchParams.get("ref"))});
+  const whatsappId = path.match(/^\/api\/admin\/whatsapp-orders\/([a-f0-9-]+)$/)?.[1];
+  if (whatsappId && method === "PUT") {
+    await expireDemos(db);
+    return updateWhatsApp(req,env,whatsappId);
+  }
   if (path === "/api/admin/products" && method === "POST") return json(await saveProduct(db,await body(req),null),201);
+  const stockProduct = path.match(/^\/api\/admin\/products\/([a-z0-9-]+)\/stock$/)?.[1];
+  if (stockProduct && method === "PUT") return json(await saveStock(db,await body(req),stockProduct));
   const product = path.match(/^\/api\/admin\/products\/([a-z0-9-]+)$/)?.[1];
   if (product && method === "PUT") return json(await saveProduct(db,await body(req),product));
   const order = path.match(/^\/api\/admin\/orders\/([a-z0-9-]+)$/)?.[1];
@@ -632,7 +786,7 @@ export default {
       if (/^\/(admin\/?|producto\/[a-z0-9-]+\/?|pedido\/[a-f0-9]+\/?)?$/.test(url.pathname)) return serveAsset("/index.html");
       return new Response("Página no encontrada.",{status:404});
     } catch (error) {
-      if (error instanceof ShopError) return json({error:error.message},error.status);
+      if (error instanceof ShopError) return json({error:error.message,code:error.code},error.status);
       console.error("Gregorias",url.pathname,error instanceof Error ? error.name : "Error");
       return json({error:"Hubo un problema al cargar la tienda. Probá de nuevo."},500);
     }

@@ -3,7 +3,7 @@
   "framework": null,
   "outputDirectory": "site",
   "rewrites": [
-    { "source": "/api/:resource(shop|admin|checkout)", "destination": "/api/dispatch?__route=/api/:resource" },
+    { "source": "/api/:resource(shop|admin|checkout|whatsapp-orders)", "destination": "/api/dispatch?__route=/api/:resource" },
     { "source": "/api/:resource(admin|session|receipts|payments)/:path*", "destination": "/api/dispatch?__route=/api/:resource/:path*" },
     { "source": "/media/:key", "destination": "/api/dispatch?__route=/media/:key" },
     { "source": "/admin", "destination": "/index.html" },

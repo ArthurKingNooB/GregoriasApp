@@ -5,13 +5,14 @@ export function whatsappLink(number, message = "") {
   return "https://wa.me/" + number + (message ? "?text=" + encodeURIComponent(message) : "");
 }
 
-export function whatsappOrder(number, rows, subtotal) {
+export function whatsappOrder(number, rows, subtotal, reference = "") {
   if (!rows.length || rows.some((row)=>!row.available)) return "";
   const cart = rows.map(({p,item,description})=>
     "• " + item.quantity + " × " + p.name + " (" + description + ") — " + price(p.price*item.quantity));
   const notes = rows.some(({p})=>p.demo) ? ["Vi modelos del catálogo de muestra."] : [];
   return whatsappLink(number,[
     "¡Hola, Gregorias! Quiero hacer un pedido.",
+    ...(reference ? ["Referencia " + reference] : []),
     ...notes,
     "",
     ...cart,

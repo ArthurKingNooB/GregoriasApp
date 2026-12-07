@@ -1,11 +1,23 @@
 import {api,write,e,price,priceInput,parsePrice,sizes,image,labelPayment,labelDelivery} from "/shared.js";
 import {fitPieces,fitSizes,photoViews,shippingTopics} from "/product-info.js";
+import {inventoryMarkup,whatsappOrdersMarkup} from "/admin-operations.js";
 
 const productStatus = {draft:"Borrador",published:"Publicado",archived:"Archivado"};
 const productName = {set:"Conjunto cerrado",mix:"Talles combinables"};
 const defaultStock = {"set:S":0,"set:M":0,"set:L":0,"top:S":0,"top:M":0,"top:L":0,"bottom:S":0,"bottom:M":0,"bottom:L":0};
 const defaultProduct = {name:"",description:"",color:"",fabric:"",care:"",sizeGuide:"",price:0,
   kind:"set",status:"draft",demo:false,featured:false,images:[],variants:defaultStock};
+const productDraftKey = "gregorias:edicion-productos:v1";
+const stockDraftKey = "gregorias:edicion-stock:v1";
+
+function loadDrafts(key) {
+  try { return Object.assign(Object.create(null),JSON.parse(sessionStorage.getItem(key))); }
+  catch { return Object.create(null); }
+}
+
+function saveDrafts(key,drafts) {
+  try { sessionStorage.setItem(key,JSON.stringify(drafts)); } catch {}
+}
 
 function input(name,label,value,options="") {
   return '<label class="field">' + label + '<input name="' + name + '" value="' + e(value) + '" ' + options + '></label>';
@@ -76,8 +88,12 @@ function photoEditor(images) {
 
 function editMarkup(editor) {
   const p=editor.product;
+  const kind=editor.fields?.kind || p.kind;
   return '<div class="admin-editor"><button class="text-button" type="button" data-admin="products">Volver a productos</button>' +
     '<div class="admin-head"><h1>' + (p.id ? e(p.name) : "Nuevo producto") + '</h1>' + tag(productStatus[p.status]) + '</div>' +
+    (editor.fields ? '<p class="admin-note">' +
+      (editor.version!==p.version ? 'El producto cambió en la tienda. Revisá los cambios pendientes antes de volver a cargarlo.' : 'Recuperaste tus cambios pendientes.') +
+      ' <button class="text-button" type="button" data-admin="reset-product-draft">Descartar cambios</button></p>' : '') +
     '<form id="product-form"><div class="admin-editor-columns"><div class="form-stack">' +
     '<section class="admin-panel"><h2>Información y precio</h2>' +
     input("name","Nombre de la bikini",p.name,'required maxlength="75" placeholder="Ej. Mimosa"') +
@@ -87,11 +103,11 @@ function editMarkup(editor) {
     input("fabric","Material",p.fabric,'maxlength="160"') +
     textarea("care","Cuidados",p.care,'rows="2" maxlength="650"') + '</section>' +
     '<section class="admin-panel"><h2>Talles y stock</h2><label class="field">Modalidad<select name="kind">' +
-    '<option value="set"' + (p.kind==="set"?" selected":"") + '>Conjunto cerrado</option>' +
-    '<option value="mix"' + (p.kind==="mix"?" selected":"") + '>Elegir talle de top y bombacha por separado</option>' +
+    '<option value="set"' + (kind==="set"?" selected":"") + '>Conjunto cerrado</option>' +
+    '<option value="mix"' + (kind==="mix"?" selected":"") + '>Elegir talle de top y bombacha por separado</option>' +
     '</select></label><p class="small muted">Marcá los talles que ofrecés y cargá las unidades disponibles para cada uno.</p>' +
-    '<div id="stock-editor">' + stockEditor(p.kind,editor.variantDraft) + '</div>' +
-    measurementEditor(p) +
+    '<div id="stock-editor">' + stockEditor(kind,editor.variantDraft) + '</div>' +
+    measurementEditor({...p,kind}) +
     textarea("sizeGuide","Notas de la guía de talles",p.sizeGuide,'rows="3" maxlength="900"') + '</section></div>' +
     '<aside class="form-stack"><section class="admin-panel"><h2>Fotos de producto</h2><label class="upload-box">' +
     '<span>Subir fotos</span><small>Hasta 8 imágenes JPG, PNG o WebP</small><input id="photo-upload" aria-label="Subir fotos" type="file" multiple accept="image/*"></label>' +
@@ -108,7 +124,7 @@ function editMarkup(editor) {
 }
 
 function orderRows(orders) {
-  if (!orders.length) return '<div class="empty-state"><p>Los pedidos por WhatsApp se coordinan en el chat. Las compras con pago online aparecen acá.</p><a class="btn secondary" href="/">Abrir la tienda</a></div>';
+  if (!orders.length) return '<p class="admin-note">Todavía no hay pedidos con pago online.</p>';
   return '<div class="orders">' + orders.map((order)=>{
     const time=new Intl.DateTimeFormat("es-UY",{timeZone:"America/Montevideo",dateStyle:"short",timeStyle:"short"}).format(order.created_at);
     return '<details class="order"><summary><span><strong>' + e(order.customer.name) + '</strong><small>' +
@@ -168,6 +184,15 @@ export async function mountAdmin(root,notify) {
   let data;
   let tab="products";
   let productFilter="";
+  let listScroll=0;
+  let onlyEmpty=false;
+  let whatsappRef="";
+  let whatsappOrders=null;
+  let whatsappLoad=0;
+  const drafts=loadDrafts(productDraftKey);
+  const stockDrafts=loadDrafts(stockDraftKey);
+  const savingStock=new Set();
+  const updatingOrders=new Set();
   let editor;
   let uploading=false;
   let saving=false;
@@ -229,12 +254,21 @@ export async function mountAdmin(root,notify) {
   }
 
   function render(scroll=false) {
-    if (editor) root.innerHTML='<div class="shell admin-shell">' + editMarkup(editor) + '</div>';
+    if (editor) {
+      root.innerHTML='<div class="shell admin-shell">' + editMarkup(editor) + '</div>';
+      if (editor.fields) {
+        for (const field of root.querySelector("#product-form").elements) {
+          if (!field.name || field.name==="save") continue;
+          if (field.type==="checkbox") field.checked=Object.hasOwn(editor.fields,field.name);
+          else if (Object.hasOwn(editor.fields,field.name)) field.value=editor.fields[field.name];
+        }
+      }
+    }
     else {
-      const heading = {products:"Productos",orders:"Pedidos",settings:"Configuración"}[tab];
+      const heading = {products:"Productos",stock:"Stock",orders:"Pedidos",settings:"Configuración"}[tab];
       root.innerHTML='<div class="shell admin-shell"><p class="eyebrow">Administración</p><div class="admin-head"><h1>' + heading + '</h1>' +
         (tab==="products"?'<button class="btn" type="button" data-admin="new">Nuevo producto</button>':"") +
-        '</div><nav class="admin-nav" aria-label="Panel">' + [["products","Productos"],["orders","Pedidos"],["settings","Configuración"]].map(([key,name])=>
+        '</div><nav class="admin-nav" aria-label="Panel">' + [["products","Productos"],["stock","Stock"],["orders","Pedidos"],["settings","Configuración"]].map(([key,name])=>
           '<button type="button" data-admin="' + key + '" class="plain" aria-current="' + (tab===key?"page":"false") + '">' + name + '</button>'
         ).join("") + (data.auth==="key" ?
           '<button type="button" class="plain admin-logout" data-admin="logout">Cerrar sesión</button>' :
@@ -243,7 +277,13 @@ export async function mountAdmin(root,notify) {
           '<label class="field admin-filter">Estado<select id="product-status"><option value="">Todas las publicaciones</option>' +
           Object.entries(productStatus).map(([value,label])=>'<option value="' + value + '"' + (productFilter===value ? " selected" : "") + '>' + label + '</option>').join("") +
           '</select></label><div id="admin-products">' + productRows(listedProducts(),Boolean(productFilter)) + '</div>',
-          orders:()=>orderRows(data.orders),settings:()=>settingsMarkup(data.settings,data.whatsapp)}[tab]()) + '</div>';
+          stock:()=>inventoryMarkup(data.products,stockDrafts,onlyEmpty),
+          orders:()=>'<section class="order-section"><h2>WhatsApp</h2><form id="whatsapp-search" class="whatsapp-search">' +
+            '<label class="field">Referencia<input type="search" name="ref" placeholder="GS-…" maxlength="16" value="' + e(whatsappRef) +
+            '"></label><button class="btn secondary" type="submit">Buscar</button><button class="text-button" type="button" data-admin="reset-whatsapp">Ver todos</button></form>' +
+            '<div id="whatsapp-results" aria-live="polite">' + (whatsappOrders===null ? '<p class="admin-note">Cargando pedidos…</p>' : whatsappOrdersMarkup(whatsappOrders)) +
+            '</div></section><section class="order-section"><h2>Pago online</h2>' + orderRows(data.orders) + '</section>',
+          settings:()=>settingsMarkup(data.settings,data.whatsapp)}[tab]()) + '</div>';
     }
     if (scroll) window.scrollTo({top:0});
   }
@@ -252,8 +292,121 @@ export async function mountAdmin(root,notify) {
     for (const checkbox of root.querySelectorAll("[data-stock-enabled]")) {
       const key=checkbox.dataset.stockEnabled;
       const field=root.querySelector('[data-stock="' + key + '"]');
-      if (checkbox.checked) editor.variantDraft[key]=Number(field.value);
+      if (checkbox.checked) editor.variantDraft[key]=field.value;
       else delete editor.variantDraft[key];
+    }
+  }
+
+  function saveEditorDraft() {
+    if (!editor) return;
+    const form=root.querySelector("#product-form");
+    if (!form) return;
+    readStock();
+    drafts[editor.product.id || "new"]={
+      fields:Object.fromEntries(new FormData(form)),version:editor.version,
+      photos:editor.photos,variants:{...editor.variantDraft},
+    };
+    saveDrafts(productDraftKey,drafts);
+  }
+
+  function openEditor(product) {
+    const draft=drafts[product.id || "new"];
+    editor={
+      product,fields:draft?.fields,version:draft ? draft.version : product.version,
+      photos:(draft?.photos || product.images).map((photo)=>({...photo})),
+      variantDraft:{...(draft?.variants || product.variants)},
+    };
+    render(true);
+    root.querySelector('input[name="name"]')?.focus({preventScroll:true});
+  }
+
+  function returnToProducts() {
+    editor=undefined;
+    tab="products";
+    render();
+    window.scrollTo({top:listScroll,behavior:"instant"});
+  }
+
+  async function loadWhatsApp(openId) {
+    const tick=++whatsappLoad;
+    try {
+      const query = whatsappRef ? "?ref=" + encodeURIComponent(whatsappRef) : "";
+      const {orders}=await api("/api/admin/whatsapp-orders" + query);
+      if (tick!==whatsappLoad) return;
+      whatsappOrders=orders;
+      const results=root.querySelector("#whatsapp-results");
+      if (results) {
+        results.innerHTML=whatsappOrdersMarkup(orders);
+        const details=results.querySelector('[data-wa-order="' + (openId || '') + '"]');
+        if (details) details.open=true;
+      }
+    } catch (error) {
+      if (tick!==whatsappLoad) return;
+      const results=root.querySelector("#whatsapp-results");
+      if (results) results.textContent=error.message;
+    }
+  }
+
+  async function setWhatsAppStatus(details,action) {
+    const id=details.dataset.waOrder;
+    if (updatingOrders.has(id)) return;
+    updatingOrders.add(id);
+    const buttons=[...details.querySelectorAll("button")];
+    const errorBox=details.querySelector(".form-error");
+    errorBox.textContent="";
+    buttons.forEach((button)=>{button.disabled=true;});
+    try {
+      await write("/api/admin/whatsapp-orders/" + id,{action},"PUT");
+      await Promise.all([refresh(),loadWhatsApp(id)]);
+      notify(action==="confirm" ? "Pedido confirmado. Stock actualizado." : "Pedido cancelado.");
+    } catch (error) {
+      errorBox.textContent=error.message;
+    } finally {
+      updatingOrders.delete(id);
+      buttons.forEach((button)=>{button.disabled=false;});
+    }
+  }
+
+  function editQuickStock(form) {
+    const id=form.dataset.stockProduct;
+    const product=data.products.find((p)=>p.id===id);
+    const fields=[...form.querySelectorAll('input[type="number"]')];
+    const changes=Object.fromEntries(fields.filter((field)=>field.value!==String(product.variants[field.name]))
+      .map((field)=>[field.name,field.value]));
+    if (Object.keys(changes).length) stockDrafts[id]={version:stockDrafts[id]?.version ?? product.version,changes};
+    else delete stockDrafts[id];
+    saveDrafts(stockDraftKey,stockDrafts);
+    form.querySelector('[type="submit"]').disabled=!stockDrafts[id] || savingStock.has(id);
+    form.querySelector('[data-admin="reset-stock"]').hidden=!stockDrafts[id];
+    for (const field of fields) field.toggleAttribute("data-empty",field.value==="0");
+  }
+
+  async function submitQuickStock(form) {
+    const id=form.dataset.stockProduct;
+    const draft=stockDrafts[id];
+    if (!draft || savingStock.has(id)) return;
+    savingStock.add(id);
+    const button=form.querySelector('[type="submit"]');
+    const fields=[...form.querySelectorAll('input')];
+    const errorBox=form.querySelector(".form-error");
+    errorBox.textContent="";
+    button.disabled=true;
+    fields.forEach((field)=>{field.disabled=true;});
+    try {
+      const updated=await write("/api/admin/products/" + id + "/stock",{
+        version:draft.version,changes:Object.fromEntries(Object.entries(draft.changes).map(([key,value])=>[key,Number(value)])),
+      },"PUT");
+      data.products=data.products.map((product)=>product.id===id ? updated : product);
+      delete stockDrafts[id];
+      saveDrafts(stockDraftKey,stockDrafts);
+      if (tab==="stock") render();
+      notify("Stock actualizado.");
+    } catch (error) {
+      errorBox.textContent=error.message;
+    } finally {
+      savingStock.delete(id);
+      button.disabled=false;
+      fields.forEach((field)=>{field.disabled=false;});
     }
   }
 
@@ -261,8 +414,9 @@ export async function mountAdmin(root,notify) {
     readStock();
     const fields=new FormData(form);
     const kind=fields.get("kind");
-    const variants=Object.fromEntries(Object.entries(editor.variantDraft).filter(([variant])=>
-      kind==="set" ? variant.startsWith("set:") : !variant.startsWith("set:")));
+    const variants=Object.fromEntries(Object.entries(editor.variantDraft)
+      .filter(([variant])=>kind==="set" ? variant.startsWith("set:") : !variant.startsWith("set:"))
+      .map(([variant,count])=>[variant,Number(count)]));
     const sizeMeasurements=Object.fromEntries(fitPieces.map(({key})=>[
       key,Object.fromEntries(fitSizes.map((size)=>[size,fields.get("measurement-"+key+"-"+size)])),
     ]));
@@ -270,7 +424,7 @@ export async function mountAdmin(root,notify) {
       name:fields.get("name"),description:fields.get("description"),color:fields.get("color"),
       fabric:fields.get("fabric"),care:fields.get("care"),sizeGuide:fields.get("sizeGuide"),
       price:fields.get("price")?.trim() ? parsePrice(fields.get("price")) : 0,
-      kind,variants,sizeMeasurements,images:editor.photos,status,version:editor.product.version,
+      kind,variants,sizeMeasurements,images:editor.photos,status,version:editor.version,
       featured:fields.has("featured"),demo:fields.has("demo"),
     };
   }
@@ -316,6 +470,7 @@ export async function mountAdmin(root,notify) {
         if (editor!==activeEditor) return;
         editor.photos.push({url:result.url,alt:""});
         uploaded++;
+        saveEditorDraft();
         root.querySelector("#photo-editor").innerHTML=photoEditor(editor.photos);
       }
       target.textContent=uploaded===1 ? "Foto cargada." : uploaded + " fotos cargadas.";
@@ -340,16 +495,54 @@ export async function mountAdmin(root,notify) {
         control.disabled=false;
       });
     }
-    if (["products","orders","settings"].includes(action)) {tab=action;editor=undefined;render(true);}
+    if (action==="products" && editor) {
+      if (!saving) returnToProducts();
+      return;
+    }
+    if (["products","stock","orders","settings"].includes(action)) {
+      tab=action;editor=undefined;render(true);
+      if (tab==="orders") void loadWhatsApp();
+      if (tab==="stock") void refresh().then(()=>{
+        if (tab==="stock" && !root.querySelector(".quick-stock:focus-within")) render();
+      }).catch((error)=>notify(error.message));
+    }
     if (action==="new" || action==="edit") {
       const product=action==="new" ? defaultProduct : data.products.find((p)=>p.id===control.dataset.id);
-      editor={product, photos:product.images.map((p)=>({...p})),variantDraft:{...product.variants}};
-      render(true);
-      root.querySelector('input[name="name"]')?.focus({preventScroll:true});
+      listScroll=window.scrollY;
+      openEditor(product);
+    }
+    if (action==="reset-product-draft" && editor && !saving) {
+      const id=editor.product.id;
+      control.disabled=true;
+      void refresh().then(()=>{
+        if (editor?.product.id!==id || !editor) return;
+        delete drafts[id || "new"];
+        saveDrafts(productDraftKey,drafts);
+        openEditor(id ? data.products.find((p)=>p.id===id) : defaultProduct);
+      }).catch((error)=>notify(error.message)).finally(()=>{control.disabled=false;});
+    }
+    if (action==="reset-stock") {
+      const id=control.form.dataset.stockProduct;
+      if (savingStock.has(id)) return;
+      control.disabled=true;
+      void refresh().then(()=>{
+        delete stockDrafts[id];
+        saveDrafts(stockDraftKey,stockDrafts);
+        if (tab==="stock") render();
+      }).catch((error)=>notify(error.message)).finally(()=>{control.disabled=false;});
+    }
+    if (action==="reset-whatsapp") {
+      whatsappRef="";
+      root.querySelector("#whatsapp-search").elements.ref.value="";
+      void loadWhatsApp();
+    }
+    if (action==="confirm-whatsapp" || action==="cancel-whatsapp") {
+      void setWhatsAppStatus(control.closest("[data-wa-order]"),action==="confirm-whatsapp" ? "confirm" : "cancel");
     }
     if ((action==="cover" || action==="remove-photo") && editor) {
       const [photo]=editor.photos.splice(Number(control.dataset.index),1);
       if (action==="cover") editor.photos.unshift(photo);
+      saveEditorDraft();
       root.querySelector("#photo-editor").innerHTML=photoEditor(editor.photos);
     }
     if (action==="preview") preview();
@@ -363,8 +556,11 @@ export async function mountAdmin(root,notify) {
   };
 
   root.oninput=(event)=>{
-    const index=event.target.dataset.alt;
-    if (editor && index!==undefined) editor.photos[Number(index)].alt=event.target.value;
+    const field=event.target;
+    const index=field.dataset.alt;
+    if (editor && index!==undefined) editor.photos[Number(index)].alt=field.value;
+    if (editor && field.form?.id==="product-form" && field.id!=="photo-upload") saveEditorDraft();
+    if (field.form?.dataset.stockProduct) editQuickStock(field.form);
   };
 
   root.onchange=(event)=>{
@@ -373,6 +569,11 @@ export async function mountAdmin(root,notify) {
     if (field.id==="product-status") {
       productFilter=field.value;
       root.querySelector("#admin-products").innerHTML=productRows(listedProducts(),Boolean(productFilter));
+    }
+    if (field.id==="stock-empty-filter") {
+      onlyEmpty=field.checked;
+      render();
+      root.querySelector("#stock-empty-filter").focus();
     }
     if (field.id==="photo-upload") void uploadImages(field);
     if (editor && field.name==="kind") {
@@ -389,11 +590,21 @@ export async function mountAdmin(root,notify) {
     if (field.dataset.stockEnabled) {
       field.closest(".inventory-size").querySelector('[type="number"]').disabled=!field.checked;
     }
+    if (editor && field.form?.id==="product-form" && field.id!=="photo-upload") saveEditorDraft();
   };
 
   root.onsubmit=(event)=>{
     const form=event.target;
     event.preventDefault();
+    if (form.id==="whatsapp-search") {
+      whatsappRef=form.elements.ref.value.trim().toUpperCase();
+      void loadWhatsApp();
+      return;
+    }
+    if (form.dataset.stockProduct) {
+      void submitQuickStock(form);
+      return;
+    }
     if (form.id==="product-form") {
       if (uploading || saving) return;
       saving=true;
@@ -406,12 +617,11 @@ export async function mountAdmin(root,notify) {
         try {
           const p=formPayload(form,status);
           const id=editor.product.id;
-          await write("/api/admin/products"+(id?"/"+id:""),p,id?"PUT":"POST");
-          await refresh();
-          editor=undefined;
-          tab="products";
-          productFilter="";
-          render(true);
+          const saved=await write("/api/admin/products"+(id?"/"+id:""),p,id?"PUT":"POST");
+          data.products=id ? data.products.map((product)=>product.id===id ? saved : product) : [saved,...data.products];
+          delete drafts[id || "new"];
+          saveDrafts(productDraftKey,drafts);
+          returnToProducts();
           notify({published:"Producto publicado.",draft:"Borrador guardado.",archived:"Producto archivado."}[status]);
         } catch (error) {errorBox.textContent=error.message;}
         finally {saving=false;if (btn) btn.disabled=false;}

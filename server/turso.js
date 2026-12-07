@@ -4,6 +4,7 @@ import {createClient} from "@libsql/client/web";
 const sqlFiles = [
   new URL("../drizzle/0000_store.sql",import.meta.url),
   new URL("../drizzle/0001_hosted_photos.sql",import.meta.url),
+  new URL("../drizzle/0002_whatsapp_orders.sql",import.meta.url),
 ];
 const CHUNK_SIZE = 384 * 1024;
 
