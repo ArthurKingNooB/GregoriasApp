@@ -24,10 +24,10 @@ export function bannerMarkup() {
     '<a class="banner-link" href="#coleccion" aria-label="Ver colección">' +
     '<span class="banner-stage"><img data-campaign data-active alt="' + campaign.photo.alt + '" src="' +
     campaign.photo.url + '" fetchpriority="high" width="1536" height="1024"></span>' +
-    '<span class="banner-caption">Ver colección</span></a><div class="banner-controls" aria-label="Imágenes del banner" hidden>' +
-    '<button type="button" data-banner-step="-1" aria-label="Imagen anterior"><span aria-hidden="true">‹</span></button>' +
+    '<span class="banner-caption" aria-hidden="true" hidden></span></a><div class="banner-controls" role="group" aria-label="Imágenes del banner" hidden>' +
+    '<button type="button" data-banner-step="-1" aria-label="Imagen anterior"><span class="banner-chevron" aria-hidden="true"></span></button>' +
     '<button type="button" data-banner-toggle aria-label="Pausar el banner"><span class="banner-motion" aria-hidden="true"></span></button>' +
-    '<button type="button" data-banner-step="1" aria-label="Imagen siguiente"><span aria-hidden="true">›</span></button>' +
+    '<button type="button" data-banner-step="1" aria-label="Imagen siguiente"><span class="banner-chevron" aria-hidden="true"></span></button>' +
     '</div><span class="sr-only" data-banner-announcement aria-live="polite"></span></figure>';
 }
 
@@ -54,6 +54,7 @@ export function mountBanner(root, products) {
   const toggle = root.querySelector("[data-banner-toggle]");
   const announcement = root.querySelector("[data-banner-announcement]");
   const motion = matchMedia("(prefers-reduced-motion: reduce)");
+  const canHover = matchMedia("(hover: hover)");
   const controller = new AbortController();
   const options = {signal:controller.signal};
   let index=0;
@@ -71,6 +72,7 @@ export function mountBanner(root, products) {
     link.href=slide.href;
     link.setAttribute("aria-label",slide.label);
     caption.textContent=slide.label;
+    caption.hidden=slide===campaign;
     if (announce) announcement.textContent=slide.label + ", imagen " + (index+1) + " de " + slides.length + ".";
   }
 
@@ -78,7 +80,8 @@ export function mountBanner(root, products) {
     clearTimeout(timer);
     toggle.dataset.paused=String(!autoplay);
     toggle.setAttribute("aria-label",autoplay ? "Pausar el banner" : "Reproducir el banner");
-    if (!autoplay || !visible || link.matches(":focus-visible") || document.hidden) return;
+    if (!autoplay || !visible || document.hidden || root.querySelector(":focus-visible") ||
+      (canHover.matches && root.matches(":hover"))) return;
     timer=setTimeout(()=>{
       show(1);
       schedule();
@@ -95,8 +98,10 @@ export function mountBanner(root, products) {
     else show(Number(button.dataset.bannerStep),true);
     schedule();
   },options);
-  link.addEventListener("focus",schedule,options);
-  link.addEventListener("blur",()=>queueMicrotask(()=>{if (!controller.signal.aborted) schedule();}),options);
+  root.addEventListener("pointerenter",schedule,options);
+  root.addEventListener("pointerleave",schedule,options);
+  root.addEventListener("focusin",schedule,options);
+  root.addEventListener("focusout",()=>queueMicrotask(()=>{if (!controller.signal.aborted) schedule();}),options);
   document.addEventListener("visibilitychange",schedule,options);
   motion.addEventListener("change",()=>{autoplay=!motion.matches;schedule();},options);
   const observer = new IntersectionObserver(([entry])=>{visible=entry.isIntersecting;schedule();});

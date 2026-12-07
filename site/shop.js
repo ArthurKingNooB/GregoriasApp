@@ -145,7 +145,8 @@ function home() {
   stopBanner();
   root.innerHTML = '<section class="hero shell" aria-labelledby="hero-title">' +
     '<div class="hero-copy"><p class="eyebrow">Colección de verano</p><h1 id="hero-title">El arte de<br><em>sentirte libre.</em></h1>' +
-    '<a class="btn" href="#coleccion">Ver bikinis</a><p class="hero-order-note">Armá tu carrito y coordiná el pedido por WhatsApp.</p></div>' +
+    '<a class="btn hero-cta" href="#coleccion">Ver bikinis<span aria-hidden="true">↓</span></a>' +
+    '<p class="hero-order-note">Armá tu carrito y coordiná el pedido por WhatsApp.</p></div>' +
     bannerMarkup() + '</section>' +
     '<section class="shell collection" id="coleccion" aria-labelledby="collection-title"><div class="collection-head">' +
     '<h2 id="collection-title">La colección</h2><div class="collection-actions"><label class="sr-only" for="filter-search">Buscar bikinis</label>' +
